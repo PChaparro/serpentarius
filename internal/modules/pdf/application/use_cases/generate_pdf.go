@@ -28,12 +28,16 @@ type GeneratePDFUseCase struct {
 	PathCacheStorage sharedDefinitions.PathCacheStorage
 	// HashGenerator is the interface for generating hashes
 	HashGenerator sharedDefinitions.HashGenerator
+	// IDGenerator is the interface for generating unique request identifiers
+	IDGenerator sharedDefinitions.IDGenerator
 }
 
 // Execute generates a PDF based on the provided request and returns the file reference of the generated PDF.
 func (u *GeneratePDFUseCase) Execute(
 	request *dto.PDFGenerationDTO,
 ) (*dto.PDFGenerationResult, error) {
+	requestID := "pdf_" + u.IDGenerator.GenerateID()
+
 	// Stringify the request to generate the cache key from it
 	stringifiedRequest, err := json.Marshal(request)
 	if err != nil {
@@ -74,6 +78,7 @@ func (u *GeneratePDFUseCase) Execute(
 		// A real hit requires the stored render hash to match the current request hash
 		if stat.Exists && stat.Metadata[renderHashMetadataKey] == hash {
 			sharedUtilities.GetLogger().
+				WithField("request_id", requestID).
 				WithField("bucket", request.Output.Bucket).
 				WithField("key", key).
 				Info("Cache HIT for key (render hash matches stored object)")
@@ -93,15 +98,21 @@ func (u *GeneratePDFUseCase) Execute(
 	}
 
 	// Generate the PDF
-	pdfReader, err := u.PDFGenerator.GeneratePDF(request)
+	generated, err := u.PDFGenerator.GeneratePDF(definitions.GeneratePDFArgs{
+		Request:   request,
+		RequestID: requestID,
+	})
 	if err != nil {
 		return nil, err
 	}
+	defer func() {
+		_ = generated.Reader.Close()
+	}()
 
 	// Upload the PDF to cloud storage, tagging it with the request hash
 	// so later cache hits can verify the stored object identity
 	uploadRequest := sharedDefinitions.UploadFileRequest{
-		FileReader:  pdfReader,
+		FileReader:  generated.Reader,
 		Bucket:      request.Output.Bucket,
 		Key:         request.Output.Key,
 		ContentType: "application/pdf",

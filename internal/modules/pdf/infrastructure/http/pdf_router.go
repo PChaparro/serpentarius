@@ -28,6 +28,7 @@ func (pr *PDFRouter) RegisterRoutes(r *gin.RouterGroup) {
 		CloudStorage:     sharedImplementations.GetS3CloudStorage(),
 		PathCacheStorage: sharedImplementations.GetRedisCacheStorage(),
 		HashGenerator:    sharedImplementations.GetXxHashGenerator(),
+		IDGenerator:      sharedImplementations.GetXIDGenerator(),
 	}
 	generatePDFController := &controllers.GeneratePDFController{
 		UseCase: generatePDFUseCase,

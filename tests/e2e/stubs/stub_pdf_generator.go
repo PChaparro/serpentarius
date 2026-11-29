@@ -2,9 +2,11 @@ package stubs
 
 import (
 	"bytes"
+	"context"
 	"io"
 	"sync"
 
+	"github.com/PChaparro/serpentarius/internal/modules/pdf/domain/definitions"
 	"github.com/PChaparro/serpentarius/internal/modules/pdf/domain/dto"
 )
 
@@ -25,15 +27,15 @@ type StubPDFGenerator struct {
 }
 
 // GeneratePDF records the call and returns the configured payload.
-func (s *StubPDFGenerator) GeneratePDF(request *dto.PDFGenerationDTO) (io.Reader, error) {
+func (s *StubPDFGenerator) GeneratePDF(args definitions.GeneratePDFArgs) (definitions.GeneratePDFResult, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	s.GenerateCalls++
-	s.LastRequest = request
+	s.LastRequest = args.Request
 
 	if s.ReturnError != nil {
-		return nil, s.ReturnError
+		return definitions.GeneratePDFResult{}, s.ReturnError
 	}
 
 	payload := s.PDFBytes
@@ -41,7 +43,15 @@ func (s *StubPDFGenerator) GeneratePDF(request *dto.PDFGenerationDTO) (io.Reader
 		payload = defaultStubPDFBytes
 	}
 
-	return bytes.NewReader(payload), nil
+	return definitions.GeneratePDFResult{
+		Reader: io.NopCloser(bytes.NewReader(payload)),
+		Size:   int64(len(payload)),
+	}, nil
+}
+
+// Shutdown releases nothing for the stub.
+func (s *StubPDFGenerator) Shutdown(ctx context.Context) error {
+	return nil
 }
 
 // Reset clears all captured state. Call it in SetupTest when the stub is
