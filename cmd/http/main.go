@@ -9,10 +9,12 @@ import (
 )
 
 func main() {
+	env := infrastructure.GetEnvironment()
+	env.LogPDFPoolConfig()
+
 	router := http.RegisterRoutes()
 
-	port := infrastructure.GetEnvironment().Port
-	if err := router.Run(fmt.Sprintf(":%d", port)); err != nil {
+	if err := router.Run(fmt.Sprintf(":%d", env.Port)); err != nil {
 		log.Fatalf("Error starting server: %v", err)
 	}
 }
