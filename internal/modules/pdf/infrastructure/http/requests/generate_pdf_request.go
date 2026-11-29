@@ -54,7 +54,7 @@ type CacheConfig struct {
 
 // GeneratePDFRequest represents the complete PDF generation request
 type GeneratePDFRequest struct {
-	Items  []PDFItem    `json:"items" validate:"required,dive"`
+	Items  []PDFItem    `json:"items" validate:"required,min=1,max=20,dive"`
 	Output OutputConfig `json:"output" validate:"required"`
 	Cache  *CacheConfig `json:"cache,omitempty" validate:"omitempty"`
 }
