@@ -2,7 +2,6 @@ package e2e
 
 import (
 	"net/http"
-	"os"
 	"path/filepath"
 	"testing"
 
@@ -91,23 +90,6 @@ type renderObjectArgs struct {
 	MarkerOrder []string
 	NoBookmarks bool
 	Hash        string
-}
-
-// requireChromium fails fast when no Chromium binary exists at the configured
-// path. Rendering for real is mandatory here: replacing the generator with a
-// double would turn these tests into fakes, so a missing binary is a hard
-// error with install guidance instead of a silent skip.
-func requireChromium(t *testing.T) {
-	t.Helper()
-
-	binaryPath := os.Getenv("CHROMIUM_BINARY_PATH")
-	if binaryPath == "" {
-		binaryPath = "/usr/bin/chromium"
-	}
-	require.FileExists(t, binaryPath,
-		"Chromium binary not found at %q: install it (Debian/Ubuntu: apt install chromium, "+
-			"Fedora: dnf install chromium, macOS: brew install chromium) or set CHROMIUM_BINARY_PATH",
-		binaryPath)
 }
 
 // PDFRenderSuite exercises POST /api/v1/pdf against the real Chromium binary

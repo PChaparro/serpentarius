@@ -124,6 +124,7 @@ func TestMain(m *testing.M) {
 
 	code := m.Run()
 	closeSharedRealServer()
+	cleanupServerBinary()
 	_ = os.RemoveAll(pdfTempDir)
 	os.Exit(code)
 }

@@ -4,14 +4,9 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"os/exec"
-	"path/filepath"
-	"strconv"
-	"strings"
 	"sync"
 	"syscall"
 	"testing"
@@ -19,86 +14,6 @@ import (
 
 	"github.com/stretchr/testify/require"
 )
-
-// onePixelPNG is a valid 1x1 PNG served by the slow asset server.
-var onePixelPNG = []byte{
-	0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
-	0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
-	0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
-	0x08, 0x06, 0x00, 0x00, 0x00, 0x1F, 0x15, 0xC4,
-	0x89, 0x00, 0x00, 0x00, 0x0A, 0x49, 0x44, 0x41,
-	0x54, 0x78, 0x9C, 0x63, 0x00, 0x01, 0x00, 0x00,
-	0x05, 0x00, 0x01, 0x0D, 0x0A, 0x2D, 0xB4, 0x00,
-	0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE,
-	0x42, 0x60, 0x82,
-}
-
-// syncBuffer is a concurrency-safe buffer for the subprocess output.
-type syncBuffer struct {
-	mu     sync.Mutex
-	buffer bytes.Buffer
-}
-
-func (b *syncBuffer) Write(data []byte) (int, error) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-
-	return b.buffer.Write(data)
-}
-
-func (b *syncBuffer) String() string {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-
-	return b.buffer.String()
-}
-
-// findLogEntryArgs holds the inputs for findLogEntry.
-type findLogEntryArgs struct {
-	Logs    *syncBuffer
-	Message string
-}
-
-// findLogEntry returns the first JSON log line with the given message.
-func findLogEntry(args findLogEntryArgs) (map[string]any, bool) {
-	for _, line := range strings.Split(args.Logs.String(), "\n") {
-		var entry map[string]any
-		if err := json.Unmarshal([]byte(line), &entry); err != nil {
-			continue
-		}
-		if entry["message"] == args.Message {
-			return entry, true
-		}
-	}
-
-	return nil, false
-}
-
-// chromiumPIDs lists running Chromium processes by PID.
-func chromiumPIDs(t *testing.T) map[string]struct{} {
-	t.Helper()
-
-	entries, err := os.ReadDir("/proc")
-	require.NoError(t, err)
-
-	pids := make(map[string]struct{})
-	for _, entry := range entries {
-		if _, err := strconv.Atoi(entry.Name()); err != nil {
-			continue
-		}
-
-		cmdline, err := os.ReadFile(filepath.Join("/proc", entry.Name(), "cmdline"))
-		if err != nil {
-			continue
-		}
-
-		if strings.Contains(string(cmdline), "chromium") {
-			pids[entry.Name()] = struct{}{}
-		}
-	}
-
-	return pids
-}
 
 // TestServerDrainsInflightRequestOnSIGTERM builds the real binary, starts a
 // render blocked on a remote asset and asserts SIGTERM drains it, the process
@@ -133,49 +48,11 @@ func TestServerDrainsInflightRequestOnSIGTERM(t *testing.T) {
 		})
 	})
 
-	repoRoot, err := filepath.Abs("../..")
-	require.NoError(t, err)
-
-	binary := filepath.Join(t.TempDir(), "serpentarius-http")
-	build := exec.Command("go", "build", "-o", binary, "./cmd/http")
-	build.Dir = repoRoot
-	buildOutput, err := build.CombinedOutput()
-	require.NoError(t, err, "build cmd/http: %s", buildOutput)
-
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	require.NoError(t, err)
-	port := listener.Addr().(*net.TCPAddr).Port
-	require.NoError(t, listener.Close())
-
-	logs := &syncBuffer{}
-
-	server := exec.Command(binary)
-	server.Env = append(os.Environ(),
-		"ENVIRONMENT=test",
-		fmt.Sprintf("PORT=%d", port),
-		"PDF_METRICS_INTERVAL_SECONDS=1",
-	)
-	server.Stdout = logs
-	server.Stderr = logs
-	require.NoError(t, server.Start())
-
-	t.Cleanup(func() {
-		if server.Process != nil {
-			_ = server.Process.Kill()
-		}
+	process := startServerProcess(t, startServerProcessArgs{
+		Env: map[string]string{"PDF_METRICS_INTERVAL_SECONDS": "1"},
 	})
 
-	baseURL := fmt.Sprintf("http://127.0.0.1:%d", port)
 	client := &http.Client{Timeout: 30 * time.Second}
-
-	require.Eventually(t, func() bool {
-		response, err := client.Get(baseURL + "/")
-		if err != nil {
-			return false
-		}
-		_ = response.Body.Close()
-		return true
-	}, 20*time.Second, 100*time.Millisecond)
 
 	html := fmt.Sprintf(`<html><body><img src="%s/asset.png"></body></html>`, assetServer.URL)
 	payload := newValidPDFPayload()
@@ -185,7 +62,7 @@ func TestServerDrainsInflightRequestOnSIGTERM(t *testing.T) {
 	body, err := json.Marshal(payload)
 	require.NoError(t, err)
 
-	request, err := http.NewRequest(http.MethodPost, baseURL+"/api/v1/pdf", bytes.NewReader(body))
+	request, err := http.NewRequest(http.MethodPost, process.BaseURL+pdfEndpointPath, bytes.NewReader(body))
 	require.NoError(t, err)
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("Authorization", "Bearer "+authToken(t))
@@ -210,14 +87,14 @@ func TestServerDrainsInflightRequestOnSIGTERM(t *testing.T) {
 	}
 
 	require.Eventually(t, func() bool {
-		_, ok := findLogEntry(findLogEntryArgs{Logs: logs, Message: "pdf_pool_metrics"})
+		_, ok := findLogEntry(findLogEntryArgs{Logs: process.Logs, Message: pdfPoolMetricsMessage})
 		return ok
 	}, 15*time.Second, 100*time.Millisecond)
 
-	require.NoError(t, server.Process.Signal(syscall.SIGTERM))
+	process.Signal(t, syscall.SIGTERM)
 
 	require.Eventually(t, func() bool {
-		_, ok := findLogEntry(findLogEntryArgs{Logs: logs, Message: "http_server_shutdown_started"})
+		_, ok := findLogEntry(findLogEntryArgs{Logs: process.Logs, Message: "http_server_shutdown_started"})
 		return ok
 	}, 10*time.Second, 50*time.Millisecond)
 
@@ -237,47 +114,32 @@ func TestServerDrainsInflightRequestOnSIGTERM(t *testing.T) {
 		t.Fatal("in-flight request did not finish during shutdown")
 	}
 
-	waitCh := make(chan error, 1)
-	go func() {
-		waitCh <- server.Wait()
-	}()
-
-	select {
-	case err := <-waitCh:
-		require.NoError(t, err, "server must exit cleanly on SIGTERM")
-	case <-time.After(30 * time.Second):
-		t.Fatal("server did not exit after SIGTERM")
-	}
+	require.NoError(t, process.Wait(t, 30*time.Second), "server must exit cleanly on SIGTERM")
 
 	for _, message := range []string{
 		"pdf_pool_config",
 		"pdf_render_started",
 		"pdf_item_rendered",
 		"pdf_render_completed",
-		"pdf_pool_metrics",
+		pdfPoolMetricsMessage,
 		"http_server_shutdown_completed",
 	} {
-		_, ok := findLogEntry(findLogEntryArgs{Logs: logs, Message: message})
+		_, ok := findLogEntry(findLogEntryArgs{Logs: process.Logs, Message: message})
 		require.True(t, ok, "missing log message %q", message)
 	}
 
-	config, ok := findLogEntry(findLogEntryArgs{Logs: logs, Message: "pdf_pool_config"})
+	config, ok := findLogEntry(findLogEntryArgs{Logs: process.Logs, Message: "pdf_pool_config"})
 	require.True(t, ok, "missing pdf_pool_config log")
 	require.NotEmpty(t, config["sizing_source"], "config log must report the sizing source")
-	require.NotContains(t, logs.String(), authToken(t), "logs must not expose the auth secret")
+	require.NotContains(t, process.Logs.String(), authToken(t), "logs must not expose the auth secret")
 
-	completed, ok := findLogEntry(findLogEntryArgs{Logs: logs, Message: "pdf_request_completed"})
+	completed, ok := findLogEntry(findLogEntryArgs{Logs: process.Logs, Message: "pdf_request_completed"})
 	require.True(t, ok, "missing pdf_request_completed log")
 	require.NotEmpty(t, completed["request_id"], "completed request must carry request_id")
 	require.NotEmpty(t, completed["pdf_bytes"], "completed request must carry pdf_bytes")
 
-	require.Eventually(t, func() bool {
-		after := chromiumPIDs(t)
-		for pid := range after {
-			if _, existed := chromiumBefore[pid]; !existed {
-				return false
-			}
-		}
-		return true
-	}, 10*time.Second, 100*time.Millisecond, "shutdown must not leave Chromium processes behind")
+	requireNoNewChromium(t, requireNoNewChromiumArgs{
+		Existing: chromiumBefore,
+		Message:  "shutdown must not leave Chromium processes behind",
+	})
 }
