@@ -105,10 +105,11 @@ func concurrentBurstSize(t *testing.T) int {
 	t.Helper()
 
 	env := sharedInfrastructure.GetEnvironment()
-	require.Greater(t, env.MaxChromiumBrowsers, 0, "pool must configure at least one browser")
-	require.Greater(t, env.MaxChromiumTabsPerBrowser, 0, "pool must configure at least one tab per browser")
+	sizing := env.PDFPoolSizing()
+	require.Greater(t, sizing.Browsers, 0, "pool must configure at least one browser")
+	require.Greater(t, sizing.TabsPerBrowser, 0, "pool must configure at least one tab per browser")
 
-	return 2 * env.MaxChromiumBrowsers * env.MaxChromiumTabsPerBrowser
+	return 2 * sizing.Browsers * sizing.TabsPerBrowser
 }
 
 // PDFConcurrencySuite exercises POST /api/v1/pdf beyond pool capacity

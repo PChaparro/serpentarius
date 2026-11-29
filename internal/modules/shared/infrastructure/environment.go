@@ -5,6 +5,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sync"
 
 	"github.com/joho/godotenv"
@@ -27,6 +28,40 @@ const (
 	PDFSingleItemModeFast PDFSingleItemMode = "fast"
 )
 
+const (
+	// Auto-sizing bounds keep one instance within a few Chromium processes.
+	autoDefaultBrowsersMax   = 4
+	autoDefaultTabsMax       = 2
+	autoBrowsersSlotsDivisor = 2
+
+	// Derived request limits add headroom over pool capacity without
+	// unbounded queues or per-request fan-out.
+	pdfInflightRequestsFloor     = 4
+	pdfQueueWaitersFloor         = 8
+	pdfCapacityHeadroomFactor    = 2
+	pdfItemConcurrencyDefaultMax = 4
+	pdfItemConcurrencyDivisor    = 2
+)
+
+// PDFPoolSizingSource reports how the effective pool capacity was resolved.
+type PDFPoolSizingSource string
+
+const (
+	// PDFPoolSizingSourceAuto derives both capacity values from GOMAXPROCS.
+	PDFPoolSizingSourceAuto PDFPoolSizingSource = "auto"
+	// PDFPoolSizingSourceEnv uses both capacity values from the environment.
+	PDFPoolSizingSourceEnv PDFPoolSizingSource = "env"
+	// PDFPoolSizingSourceMixed uses one value from the environment and derives the other.
+	PDFPoolSizingSourceMixed PDFPoolSizingSource = "mixed"
+)
+
+// PDFPoolSizing holds the effective browser and page counts for the PDF pool.
+type PDFPoolSizing struct {
+	Browsers       int
+	TabsPerBrowser int
+	Source         PDFPoolSizingSource
+}
+
 // EnvironmentSpec holds the configuration for the application environment.
 type EnvironmentSpec struct {
 	Environment string `split_words:"true" default:"development"` // App environment (development/production)
@@ -41,8 +76,8 @@ type EnvironmentSpec struct {
 	ChromiumSandbox bool `split_words:"true" default:"true"` // Enable Chromium sandbox
 
 	// Concurrency
-	MaxChromiumBrowsers           int `split_words:"true" default:"1"`   // Max concurrent Chromium browsers
-	MaxChromiumTabsPerBrowser     int `split_words:"true" default:"4"`   // Max tabs per browser
+	MaxChromiumBrowsers           int `split_words:"true" default:"0"`   // Max concurrent Chromium browsers; 0 derives from GOMAXPROCS
+	MaxChromiumTabsPerBrowser     int `split_words:"true" default:"0"`   // Max tabs per browser; 0 derives from GOMAXPROCS
 	MaxChromiumTabIdleSeconds     int `split_words:"true" default:"30"`  // Max seconds a tab can be idle
 	MaxChromiumBrowserIdleSeconds int `split_words:"true" default:"300"` // Max seconds a browser can stay warm without pages
 
@@ -159,9 +194,64 @@ func applyEnvironmentConfig(env *EnvironmentSpec) error {
 	return validateEnvironment(env)
 }
 
-// PDFPoolCapacity returns the maximum number of pages that can be leased at once.
+// PDFPoolCapacity returns the resolved maximum number of pages that can be leased at once.
 func (env *EnvironmentSpec) PDFPoolCapacity() int {
-	return env.MaxChromiumBrowsers * env.MaxChromiumTabsPerBrowser
+	sizing := env.PDFPoolSizing()
+	return sizing.Browsers * sizing.TabsPerBrowser
+}
+
+// PDFPoolSizing resolves the browser and page counts, deriving missing values from GOMAXPROCS.
+func (env *EnvironmentSpec) PDFPoolSizing() PDFPoolSizing {
+	return resolvePDFPoolSizing(resolvePDFPoolSizingArgs{
+		Slots:          max(1, runtime.GOMAXPROCS(0)),
+		Browsers:       env.MaxChromiumBrowsers,
+		TabsPerBrowser: env.MaxChromiumTabsPerBrowser,
+	})
+}
+
+// resolvePDFPoolSizingArgs holds the inputs for resolvePDFPoolSizing.
+type resolvePDFPoolSizingArgs struct {
+	Slots          int
+	Browsers       int
+	TabsPerBrowser int
+}
+
+// resolvePDFPoolSizing derives missing capacity values from the available slots.
+func resolvePDFPoolSizing(args resolvePDFPoolSizingArgs) PDFPoolSizing {
+	sizing := PDFPoolSizing{
+		Browsers:       args.Browsers,
+		TabsPerBrowser: args.TabsPerBrowser,
+		Source:         PDFPoolSizingSourceEnv,
+	}
+
+	switch {
+	case args.Browsers == 0 && args.TabsPerBrowser == 0:
+		sizing.Source = PDFPoolSizingSourceAuto
+	case args.Browsers == 0 || args.TabsPerBrowser == 0:
+		sizing.Source = PDFPoolSizingSourceMixed
+	}
+
+	if sizing.Browsers == 0 && sizing.TabsPerBrowser == 0 {
+		sizing.Browsers = min(autoDefaultBrowsersMax, max(1, args.Slots/autoBrowsersSlotsDivisor))
+		sizing.TabsPerBrowser = min(autoDefaultTabsMax, max(1, ceilDiv(args.Slots, sizing.Browsers)))
+
+		return sizing
+	}
+
+	if sizing.Browsers == 0 {
+		sizing.Browsers = min(autoDefaultBrowsersMax, max(1, ceilDiv(args.Slots, sizing.TabsPerBrowser)))
+	}
+
+	if sizing.TabsPerBrowser == 0 {
+		sizing.TabsPerBrowser = min(autoDefaultTabsMax, max(1, ceilDiv(args.Slots, sizing.Browsers)))
+	}
+
+	return sizing
+}
+
+// ceilDiv returns the smallest integer greater than or equal to dividend/divisor.
+func ceilDiv(dividend, divisor int) int {
+	return (dividend + divisor - 1) / divisor
 }
 
 // EffectivePDFMaxInflightRequests returns the configured request limit or a value derived from pool capacity.
@@ -170,7 +260,7 @@ func (env *EnvironmentSpec) EffectivePDFMaxInflightRequests() int {
 		return env.MaxPDFInflightRequests
 	}
 
-	return max(4, 2*env.PDFPoolCapacity())
+	return max(pdfInflightRequestsFloor, pdfCapacityHeadroomFactor*env.PDFPoolCapacity())
 }
 
 // EffectivePDFPoolQueueWaiters returns the configured queue limit or a value derived from pool capacity.
@@ -179,7 +269,7 @@ func (env *EnvironmentSpec) EffectivePDFPoolQueueWaiters() int {
 		return env.MaxPDFPoolQueueWaiters
 	}
 
-	return max(8, 2*env.PDFPoolCapacity())
+	return max(pdfQueueWaitersFloor, pdfCapacityHeadroomFactor*env.PDFPoolCapacity())
 }
 
 // EffectivePDFItemConcurrencyPerRequest returns the configured per-request item limit or a value derived from pool capacity.
@@ -188,7 +278,7 @@ func (env *EnvironmentSpec) EffectivePDFItemConcurrencyPerRequest() int {
 		return env.MaxPDFItemConcurrencyPerRequest
 	}
 
-	return min(4, max(1, env.PDFPoolCapacity()/2))
+	return min(pdfItemConcurrencyDefaultMax, max(1, env.PDFPoolCapacity()/pdfItemConcurrencyDivisor))
 }
 
 // validateEnvironment rejects settings that would produce invalid runtime behavior.
@@ -197,12 +287,12 @@ func validateEnvironment(env *EnvironmentSpec) error {
 		return fmt.Errorf("REDIS_IDLE_TIMEOUT_MINUTES must be zero or greater")
 	}
 
-	if env.MaxChromiumBrowsers < 1 {
-		return fmt.Errorf("MAX_CHROMIUM_BROWSERS must be one or greater")
+	if env.MaxChromiumBrowsers < 0 {
+		return fmt.Errorf("MAX_CHROMIUM_BROWSERS must be zero or greater")
 	}
 
-	if env.MaxChromiumTabsPerBrowser < 1 {
-		return fmt.Errorf("MAX_CHROMIUM_TABS_PER_BROWSER must be one or greater")
+	if env.MaxChromiumTabsPerBrowser < 0 {
+		return fmt.Errorf("MAX_CHROMIUM_TABS_PER_BROWSER must be zero or greater")
 	}
 
 	if env.PDFPoolCapacity() < 1 {
