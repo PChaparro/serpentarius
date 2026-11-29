@@ -1,6 +1,7 @@
 package implementations
 
 import (
+	"runtime"
 	"sync"
 	"time"
 
@@ -216,6 +217,7 @@ func (g *PDFGeneratorRod) logMetricsLoop() {
 			})
 
 			sharedUtilities.GetLogger().WithFields(map[string]any{
+				"goroutines":          runtime.NumGoroutine(),
 				"browsers_active":     pool.Browsers,
 				"pages_total":         pool.Pages,
 				"pages_in_use":        pool.Pages - pool.PagesIdle,
