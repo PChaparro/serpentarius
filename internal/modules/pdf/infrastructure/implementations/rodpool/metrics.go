@@ -56,18 +56,30 @@ func (p *Pool) TakeAcquireWaitInterval() AcquireWaitInterval {
 func (m *poolMetrics) observeAcquireWait(milliseconds int64) {
 	m.acquireWaitMS.Add(milliseconds)
 	m.intervalAcquireWaitMS.Add(milliseconds)
-	updateMax(&m.acquireWaitMax, milliseconds)
-	updateMax(&m.intervalAcquireWaitMax, milliseconds)
+	updateMax(updateMaxArgs{
+		Maximum:      &m.acquireWaitMax,
+		Milliseconds: milliseconds,
+	})
+	updateMax(updateMaxArgs{
+		Maximum:      &m.intervalAcquireWaitMax,
+		Milliseconds: milliseconds,
+	})
 }
 
-// updateMax stores milliseconds when it is greater than the current maximum.
-func updateMax(maximum *atomic.Int64, milliseconds int64) {
+// updateMaxArgs holds the inputs for updateMax.
+type updateMaxArgs struct {
+	Maximum      *atomic.Int64
+	Milliseconds int64
+}
+
+// updateMax stores Milliseconds when it is greater than the current Maximum.
+func updateMax(args updateMaxArgs) {
 	for {
-		current := maximum.Load()
-		if milliseconds <= current {
+		current := args.Maximum.Load()
+		if args.Milliseconds <= current {
 			return
 		}
-		if maximum.CompareAndSwap(current, milliseconds) {
+		if args.Maximum.CompareAndSwap(current, args.Milliseconds) {
 			return
 		}
 	}
