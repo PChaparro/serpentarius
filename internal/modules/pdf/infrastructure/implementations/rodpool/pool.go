@@ -2,6 +2,7 @@ package rodpool
 
 import (
 	"context"
+	"errors"
 	"runtime"
 	"sync"
 	"time"
@@ -14,6 +15,7 @@ type Pool struct {
 	config   Config
 	tokens   chan struct{}
 	closedCh chan struct{}
+	changed  chan struct{}
 
 	mu              sync.Mutex
 	closed          bool
@@ -43,6 +45,7 @@ func New(config Config) (*Pool, error) {
 		config:   resolved,
 		tokens:   make(chan struct{}, resolved.capacity()),
 		closedCh: make(chan struct{}),
+		changed:  make(chan struct{}),
 		browsers: make(map[string]*browserInstance),
 	}
 	for range resolved.capacity() {
@@ -196,12 +199,38 @@ func (p *Pool) putToken() {
 	p.tokens <- struct{}{}
 }
 
+// notifyLocked wakes callers waiting for page capacity. The caller must hold p.mu.
+func (p *Pool) notifyLocked() {
+	close(p.changed)
+	p.changed = make(chan struct{})
+}
+
+// waitForCapacity blocks until another acquisition, release or eviction changes
+// what can be reserved. The caller must not hold p.mu.
+func (p *Pool) waitForCapacity(ctx context.Context) error {
+	p.mu.Lock()
+	if p.closed {
+		p.mu.Unlock()
+		return ErrPoolClosed
+	}
+	changed := p.changed
+	p.mu.Unlock()
+
+	select {
+	case <-changed:
+		return nil
+	case <-p.closedCh:
+		return ErrPoolClosed
+	case <-ctx.Done():
+		return ErrAcquireTimeout
+	}
+}
+
 func (p *Pool) acquirePage(ctx context.Context) (*Lease, error) {
 	var lastErr error
+	attempts := 0
 
-	// Retry once after evicting a broken browser; a second failure surfaces the
-	// original launch or CDP error instead of looping.
-	for range 2 {
+	for {
 		if ctx.Err() != nil {
 			return nil, ErrAcquireTimeout
 		}
@@ -217,6 +246,12 @@ func (p *Pool) acquirePage(ctx context.Context) (*Lease, error) {
 		}
 		reservation, err := p.reserveLocked()
 		p.mu.Unlock()
+		if errors.Is(err, errNoCapacity) {
+			if waitErr := p.waitForCapacity(ctx); waitErr != nil {
+				return nil, waitErr
+			}
+			continue
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -227,6 +262,10 @@ func (p *Pool) acquirePage(ctx context.Context) (*Lease, error) {
 			if err != nil {
 				p.abortReservation(reservation)
 				lastErr = err
+				attempts++
+				if attempts >= 2 {
+					return nil, lastErr
+				}
 				continue
 			}
 		}
@@ -246,6 +285,10 @@ func (p *Pool) acquirePage(ctx context.Context) (*Lease, error) {
 				})
 			}
 			lastErr = err
+			attempts++
+			if attempts >= 2 {
+				return nil, lastErr
+			}
 			continue
 		}
 
@@ -265,17 +308,15 @@ func (p *Pool) acquirePage(ctx context.Context) (*Lease, error) {
 				})
 			}
 			lastErr = err
+			attempts++
+			if attempts >= 2 {
+				return nil, lastErr
+			}
 			continue
 		}
 
 		return p.newLease(page), nil
 	}
-
-	if lastErr == nil {
-		lastErr = errNoCapacity
-	}
-
-	return nil, lastErr
 }
 
 // takeIdleLocked pops the most recently released page so the warmest one is reused first.
@@ -332,7 +373,10 @@ func (p *Pool) reserveLocked() (*pageReservation, error) {
 
 func (p *Pool) abortReservation(reservation *pageReservation) {
 	p.mu.Lock()
-	defer p.mu.Unlock()
+	defer func() {
+		p.notifyLocked()
+		p.mu.Unlock()
+	}()
 
 	if reservation.newBrowser {
 		p.pendingBrowsers--
@@ -356,7 +400,10 @@ type pageReservation struct {
 // commitPage publishes the page or rolls back the reservation when the pool closed.
 func (p *Pool) commitPage(args commitPageArgs) error {
 	p.mu.Lock()
-	defer p.mu.Unlock()
+	defer func() {
+		p.notifyLocked()
+		p.mu.Unlock()
+	}()
 
 	if p.closed {
 		if args.reservation.newBrowser {
@@ -440,6 +487,7 @@ func (p *Pool) releasePage(args releasePageArgs) {
 				generation: generation,
 			})
 		})
+		p.notifyLocked()
 		p.mu.Unlock()
 
 		p.metrics.releasesIdle.Add(1)
@@ -454,6 +502,7 @@ func (p *Pool) releasePage(args releasePageArgs) {
 	if page.browser.slots == 0 {
 		p.scheduleBrowserIdleLocked(page.browser)
 	}
+	p.notifyLocked()
 	p.mu.Unlock()
 
 	p.closePage(closePageArgs{
@@ -504,6 +553,7 @@ func (p *Pool) expireIdlePage(args pageIdleExpiryArgs) {
 	if page.browser.slots == 0 {
 		p.scheduleBrowserIdleLocked(page.browser)
 	}
+	p.notifyLocked()
 	p.mu.Unlock()
 
 	p.closePage(closePageArgs{
@@ -561,6 +611,7 @@ func (p *Pool) expireIdleBrowser(args browserIdleExpiryArgs) {
 	p.browserCount--
 	browser.removed = true
 	browser.idleTimer = nil
+	p.notifyLocked()
 	p.mu.Unlock()
 
 	p.closeBrowser(closeBrowserArgs{
@@ -611,6 +662,7 @@ func (p *Pool) evictBrowser(args evictBrowserArgs) {
 		}
 	}
 	p.idle = keptIdle
+	p.notifyLocked()
 	p.mu.Unlock()
 
 	p.metrics.evictions.Add(1)

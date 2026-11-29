@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"sync"
 	"testing"
 	"time"
 
@@ -160,6 +161,55 @@ func TestPoolWakeWaiterOnRelease(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("waiter did not receive the released page")
 	}
+}
+
+func TestPoolFillsCapacityConcurrently(t *testing.T) {
+	pool := newTestPool(t, func(config *Config) {
+		// Waiters only exercise the capacity wake-up path while the queue can
+		// hold all of them; otherwise they fail immediately with ErrQueueFull.
+		config.TabsPerBrowser = 4
+		config.QueueMax = 8
+		config.AcquireTimeout = 20 * time.Second
+	})
+
+	const leaseCount = 4
+	leases := make(chan *Lease, leaseCount)
+	errs := make(chan error, leaseCount)
+
+	var wg sync.WaitGroup
+	for range leaseCount {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+
+			lease, err := pool.Acquire(context.Background())
+			if err != nil {
+				errs <- err
+				return
+			}
+
+			leases <- lease
+		}()
+	}
+	wg.Wait()
+	close(leases)
+	close(errs)
+
+	for err := range errs {
+		require.NoError(t, err)
+	}
+
+	count := 0
+	targets := make(map[string]struct{}, leaseCount)
+	for lease := range leases {
+		count++
+		targets[string(lease.Page.TargetID)] = struct{}{}
+		lease.Release(ReleaseArgs{Healthy: true})
+	}
+
+	require.Equal(t, leaseCount, count)
+	require.Len(t, targets, leaseCount)
+	require.Equal(t, leaseCount, pool.Metrics().PagesIdle)
 }
 
 func TestPoolRejectsWhenQueueFull(t *testing.T) {
