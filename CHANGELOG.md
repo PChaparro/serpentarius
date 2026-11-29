@@ -2,6 +2,12 @@
 All notable changes to this project will be documented in this file. See [conventional commits](https://www.conventionalcommits.org/) for commit guidelines.
 
 - - -
+## [v1.4.0](https://github.com/PChaparro/serpentarius/compare/d06775442a345f32bc0dd1f9ce5e87071ba01bd0..v1.4.0) - 2026-11-29
+#### Features
+- (**pdf**) rebuild the Chromium page pool with leases and request limits (#27) - ([d067754](https://github.com/PChaparro/serpentarius/commit/d06775442a345f32bc0dd1f9ce5e87071ba01bd0)) - Pedro Chaparro
+
+- - -
+
 ## [v1.3.0](https://github.com/PChaparro/serpentarius/compare/b72ebc395afb1ef9f7c8b5b325caf0c895fcb453..v1.3.0) - 2026-11-07
 #### Features
 - (**pdf**) make Chromium sandbox configurable and handle launch errors (#25) - ([b72ebc3](https://github.com/PChaparro/serpentarius/commit/b72ebc395afb1ef9f7c8b5b325caf0c895fcb453)) - Pedro Chaparro

@@ -1,6 +1,7 @@
 package middlewares
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"reflect"
@@ -25,6 +26,15 @@ func RequestValidationMiddleware(structType any) gin.HandlerFunc {
 
 		// Decode request body
 		if err := c.ShouldBindJSON(requestStructPtr); err != nil {
+			var maxBytesError *http.MaxBytesError
+			if errors.As(err, &maxBytesError) {
+				abortRequestTooLarge(abortRequestTooLargeArgs{
+					Context:  c,
+					MaxBytes: maxBytesError.Limit,
+				})
+				return
+			}
+
 			c.AbortWithStatusJSON(http.StatusBadRequest, defaultBadRequestResponse)
 			return
 		}

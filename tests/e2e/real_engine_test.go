@@ -1,10 +1,12 @@
 package e2e
 
 import (
+	"context"
 	"fmt"
 	"net/http/httptest"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/PChaparro/serpentarius/internal/modules/pdf/application/use_cases"
 	"github.com/PChaparro/serpentarius/internal/modules/pdf/infrastructure/http/controllers"
@@ -13,21 +15,24 @@ import (
 	sharedMiddlewares "github.com/PChaparro/serpentarius/internal/modules/shared/infrastructure/http/middlewares"
 	sharedImplementations "github.com/PChaparro/serpentarius/internal/modules/shared/infrastructure/implementations"
 	"github.com/gin-gonic/gin"
+	"github.com/stretchr/testify/require"
 )
 
-// NewRealEngine builds the production-shaped engine for real renders: error
+// newRealEngine builds the production-shaped engine for real renders: error
 // middleware and POST /api/v1/pdf behind auth and validation, with the
 // controller wired to the rod generator, S3 storage, Redis cache and xxhash.
-func NewRealEngine(t *testing.T) *gin.Engine {
-	t.Helper()
-
-	requireChromium(t)
+func newRealEngine() (*gin.Engine, *pdfImplementations.PDFGeneratorRod, error) {
+	generator, err := pdfImplementations.NewPDFGeneratorRod()
+	if err != nil {
+		return nil, nil, err
+	}
 
 	useCase := use_cases.GeneratePDFUseCase{
-		PDFGenerator:     pdfImplementations.NewPDFGeneratorRod(),
+		PDFGenerator:     generator,
 		CloudStorage:     sharedImplementations.NewS3CloudStorage(),
 		PathCacheStorage: sharedImplementations.NewRedisCacheStorage(),
 		HashGenerator:    sharedImplementations.GetXxHashGenerator(),
+		IDGenerator:      sharedImplementations.GetXIDGenerator(),
 	}
 	controller := &controllers.GeneratePDFController{UseCase: useCase}
 
@@ -42,12 +47,14 @@ func NewRealEngine(t *testing.T) *gin.Engine {
 		controller.Handle,
 	)
 
-	return engine
+	return engine, generator, nil
 }
 
 var (
 	sharedRealServerOnce sync.Once
 	sharedRealServer     *httptest.Server
+	sharedRealEngine     *pdfImplementations.PDFGeneratorRod
+	sharedRealServerErr  error
 )
 
 // sharedRealServerURL starts the shared real engine once per run and returns
@@ -55,17 +62,40 @@ var (
 func sharedRealServerURL(t *testing.T) string {
 	t.Helper()
 
+	requireChromium(t)
+
 	sharedRealServerOnce.Do(func() {
-		sharedRealServer = httptest.NewServer(NewRealEngine(t))
+		engine, generator, err := newRealEngine()
+		if err != nil {
+			sharedRealServerErr = err
+			return
+		}
+
+		sharedRealEngine = generator
+		sharedRealServer = httptest.NewServer(engine)
 		fmt.Printf("Shared real engine ready at %s\n", sharedRealServer.URL)
 	})
+
+	require.NoError(t, sharedRealServerErr, "shared real engine must start")
+	require.NotNil(t, sharedRealServer, "shared real engine must be running")
 
 	return sharedRealServer.URL
 }
 
-// closeSharedRealServer stops the shared real engine at the end of the run.
+// closeSharedRealServer stops the shared real engine and drains its page pool.
 func closeSharedRealServer() {
 	if sharedRealServer != nil {
 		sharedRealServer.Close()
+	}
+
+	if sharedRealEngine == nil {
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	if err := sharedRealEngine.Shutdown(ctx); err != nil {
+		fmt.Printf("WARN: Failed to shut down shared real engine: %v\n", err)
 	}
 }
