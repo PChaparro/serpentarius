@@ -3,6 +3,7 @@ package e2e
 import (
 	"net/http"
 	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/PChaparro/serpentarius/internal/modules/pdf/infrastructure/http/requests"
@@ -84,10 +85,12 @@ type renderPostResult struct {
 
 // renderObjectArgs groups the expectations for a stored render.
 type renderObjectArgs struct {
-	Key     string
-	Pages   int
-	Markers []string
-	Hash    string
+	Key         string
+	Pages       int
+	Markers     []string
+	MarkerOrder []string
+	NoBookmarks bool
+	Hash        string
 }
 
 // requireChromium fails fast when no Chromium binary exists at the configured
@@ -178,9 +181,11 @@ func (s *PDFRenderSuite) assertStoredRender(args renderObjectArgs) helpers.Downl
 	})
 
 	helpers.InspectPDF(t, helpers.InspectPDFArgs{
-		Bytes:   downloaded.Bytes,
-		Pages:   args.Pages,
-		Markers: args.Markers,
+		Bytes:       downloaded.Bytes,
+		Pages:       args.Pages,
+		Markers:     args.Markers,
+		MarkerOrder: args.MarkerOrder,
+		NoBookmarks: args.NoBookmarks,
 	})
 
 	require.Equal(t, args.Hash, downloaded.Metadata["render-hash"],
@@ -220,8 +225,7 @@ func (s *PDFRenderSuite) TestHappyPathSingleItem() {
 	require.True(t, cached.Found, "render must create a cache entry")
 	require.Equal(t, key, cached.Value, "cache entry must point at the uploaded key")
 
-	saved := helpers.SavePDF(t, helpers.SavePDFArgs{Suite: "render", Test: "happy", Bytes: downloaded.Bytes})
-	require.FileExists(t, saved.Path)
+	helpers.SavePDF(t, helpers.SavePDFArgs{Suite: "render", Test: "happy", Bytes: downloaded.Bytes})
 }
 
 // TestMergeMultipleItems renders two items with distinct markers and asserts
@@ -248,14 +252,15 @@ func (s *PDFRenderSuite) TestMergeMultipleItems() {
 	require.Equal(t, key, response.Key)
 
 	downloaded := s.assertStoredRender(renderObjectArgs{
-		Key:     key,
-		Pages:   2,
-		Markers: []string{firstMarker, secondMarker},
-		Hash:    keys.Hash,
+		Key:         key,
+		Pages:       2,
+		Markers:     []string{firstMarker, secondMarker},
+		MarkerOrder: []string{firstMarker, secondMarker},
+		NoBookmarks: true,
+		Hash:        keys.Hash,
 	})
 
-	saved := helpers.SavePDF(t, helpers.SavePDFArgs{Suite: "render", Test: "merge", Bytes: downloaded.Bytes})
-	require.FileExists(t, saved.Path)
+	helpers.SavePDF(t, helpers.SavePDFArgs{Suite: "render", Test: "merge", Bytes: downloaded.Bytes})
 }
 
 // TestIdempotentRepeatRequest posts the same body twice and asserts the second
@@ -274,22 +279,23 @@ func (s *PDFRenderSuite) TestIdempotentRepeatRequest() {
 	keys := expectedRenderKeys(t, renderKeysArgs{HashGen: s.hashGen, Request: body})
 
 	first := s.postRender(body)
+	firstDownload := helpers.DownloadObject(t, helpers.DownloadObjectArgs{
+		Bucket: TestBucket,
+		Key:    key,
+	})
+
 	second := s.postRender(body)
 	require.Equal(t, first, second, "repeat request must return the identical envelope")
 	require.Equal(t, key, second.Key)
 
-	firstStored := s.assertStoredRender(renderObjectArgs{
+	secondStored := s.assertStoredRender(renderObjectArgs{
 		Key:     key,
 		Pages:   1,
 		Markers: []string{marker},
 		Hash:    keys.Hash,
 	})
-	secondDownload := helpers.DownloadObject(t, helpers.DownloadObjectArgs{
-		Bucket: TestBucket,
-		Key:    key,
-	})
-	require.Equal(t, firstStored.Bytes, secondDownload.Bytes,
-		"repeat request must leave the stored object byte-identical")
+	require.Equal(t, firstDownload.Bytes, secondStored.Bytes,
+		"repeat request must not re-render the stored object")
 }
 
 // TestNamespaceIsolation posts the same HTML under two namespaces and asserts
@@ -356,6 +362,22 @@ func (s *PDFRenderSuite) TestNamespaceIsolation() {
 	secondCached := helpers.GetRedisValue(t, helpers.GetRedisValueArgs{Key: secondKeys.CacheKey})
 	require.True(t, secondCached.Found, "second namespace must own a cache entry")
 	require.Equal(t, secondKey, secondCached.Value)
+}
+
+// TestRenderLeavesNoRequestTempDirectories renders once and asserts the
+// generator removed its per-request temp directory before responding.
+func (s *PDFRenderSuite) TestRenderLeavesNoRequestTempDirectories() {
+	t := s.T()
+
+	marker := xid.New().String()
+	html := helpers.RenderTemplate(t, helpers.TemplateArgs{Marker: marker}).HTML
+	key := "renders/temp-" + marker + ".pdf"
+
+	s.postRender(buildRenderRequest(renderRequestArgs{Items: []string{html}, Key: key}))
+
+	entries, err := filepath.Glob(filepath.Join(pdfTempDir, "pdf_request_*"))
+	require.NoError(t, err)
+	require.Empty(t, entries, "rendered requests must remove their temp directories")
 }
 
 func TestPDFRenderSuite(t *testing.T) {

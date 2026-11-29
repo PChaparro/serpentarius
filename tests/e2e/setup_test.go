@@ -47,6 +47,7 @@ var (
 	testServer       *httptest.Server
 	ServerURL        string
 	TestBucket       string
+	pdfTempDir       string
 	PDFGeneratorStub *stubs.StubPDFGenerator
 	CloudStorageStub *stubs.StubCloudStorage
 	CacheStorageStub *stubs.StubCacheStorage
@@ -85,6 +86,12 @@ func TestMain(m *testing.M) {
 	}
 	defer func() { _ = minioInfo.Container.Terminate(ctx) }()
 
+	pdfTempDir, err = os.MkdirTemp("", "serpentarius-e2e-pdf-")
+	if err != nil {
+		fmt.Printf("FATAL: Failed to create PDF temp dir: %v\n", err)
+		os.Exit(1)
+	}
+
 	setEnvVars(envVarsArgs{
 		RedisHost:     redisInfo.Host,
 		RedisPort:     redisInfo.Port,
@@ -93,6 +100,7 @@ func TestMain(m *testing.M) {
 		MinIOPort:     minioInfo.Port,
 		MinIOUser:     minioCreds.User,
 		MinIOPassword: minioCreds.Password,
+		PDFTempDir:    pdfTempDir,
 	})
 
 	// The bucket is ephemeral per TestMain run so objects never leak across runs.
@@ -116,6 +124,7 @@ func TestMain(m *testing.M) {
 
 	code := m.Run()
 	closeSharedRealServer()
+	_ = os.RemoveAll(pdfTempDir)
 	os.Exit(code)
 }
 
@@ -204,6 +213,7 @@ type envVarsArgs struct {
 	MinIOPort     string
 	MinIOUser     string
 	MinIOPassword string
+	PDFTempDir    string
 }
 
 // setEnvVars exports the container endpoints and fixed test secrets consumed
@@ -225,6 +235,9 @@ func setEnvVars(args envVarsArgs) {
 
 	// Auth
 	os.Setenv("AUTH_SECRET", "test-auth-secret")
+
+	// PDF files are isolated per run so cleanup asserts never see host temp files.
+	os.Setenv("PDF_TEMP_DIR", args.PDFTempDir)
 
 	// Chromium is the real host binary (never containerized); stubbed suites
 	// replace the generator, while real-render suites use this binary directly.

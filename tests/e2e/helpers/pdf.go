@@ -128,6 +128,11 @@ type InspectPDFArgs struct {
 	Pages int
 	// Markers must each appear in the extracted text; nil skips the text check.
 	Markers []string
+	// MarkerOrder must appear in the extracted text in the given order, using
+	// each marker's first occurrence.
+	MarkerOrder []string
+	// NoBookmarks asserts the PDF carries no outline entries.
+	NoBookmarks bool
 }
 
 // InspectPDFResult carries the text extracted from the PDF for extra asserts.
@@ -157,7 +162,7 @@ func InspectPDF(t *testing.T, args InspectPDFArgs) InspectPDFResult {
 	}
 
 	var text string
-	if len(args.Markers) > 0 {
+	if len(args.Markers) > 0 || len(args.MarkerOrder) > 0 {
 		reader, err := pdfText.NewReader(bytes.NewReader(args.Bytes), int64(len(args.Bytes)))
 		require.NoError(t, err, "text extractor must open the PDF")
 
@@ -185,6 +190,20 @@ func InspectPDF(t *testing.T, args InspectPDFArgs) InspectPDFResult {
 			require.Contains(t, text, marker,
 				"extracted text must contain the marker")
 		}
+
+		lastIndex := -1
+		for _, marker := range args.MarkerOrder {
+			index := strings.Index(text, marker)
+			require.Greater(t, index, lastIndex,
+				"marker %q must appear in page order", marker)
+			lastIndex = index
+		}
+	}
+
+	if args.NoBookmarks {
+		bookmarks, err := pdfcpuAPI.Bookmarks(bytes.NewReader(args.Bytes), pdfcpuModel.NewDefaultConfiguration())
+		require.NoError(t, err, "bookmark inspection must succeed")
+		require.Empty(t, bookmarks, "merged PDF must not carry outline entries")
 	}
 
 	return InspectPDFResult{Text: text}
