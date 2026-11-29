@@ -13,7 +13,7 @@ import (
 
 // s3ClientFromEnv builds an S3 client from the AWS_* variables set by TestMain.
 // Path-style URLs are required for MinIO compatibility, mirroring prod.
-func s3ClientFromEnv(t *testing.T) *s3.Client {
+func s3ClientFromEnv(t testing.TB) *s3.Client {
 	t.Helper()
 
 	cfg, err := config.LoadDefaultConfig(context.Background(),
@@ -59,6 +59,43 @@ func EnsureBucket(t *testing.T, args EnsureBucketArgs) {
 		Bucket: aws.String(args.Bucket),
 	})
 	require.NoError(t, err, "creating test bucket %q", args.Bucket)
+}
+
+// HeadObjectArgs groups the parameters for stating an object.
+type HeadObjectArgs struct {
+	Bucket string
+	Key    string
+}
+
+// HeadObjectResult carries the object metadata without downloading its bytes.
+type HeadObjectResult struct {
+	ContentLength int64
+	ContentType   string
+	Metadata      map[string]string
+}
+
+// HeadObject states an object in S3-compatible storage.
+func HeadObject(t testing.TB, args HeadObjectArgs) HeadObjectResult {
+	t.Helper()
+
+	client := s3ClientFromEnv(t)
+
+	head, err := client.HeadObject(context.Background(), &s3.HeadObjectInput{
+		Bucket: aws.String(args.Bucket),
+		Key:    aws.String(args.Key),
+	})
+	require.NoError(t, err, "stating object %q in bucket %q", args.Key, args.Bucket)
+
+	contentType := ""
+	if head.ContentType != nil {
+		contentType = *head.ContentType
+	}
+
+	return HeadObjectResult{
+		ContentLength: aws.ToInt64(head.ContentLength),
+		ContentType:   contentType,
+		Metadata:      head.Metadata,
+	}
 }
 
 // DownloadObjectArgs groups the parameters for downloading an object.

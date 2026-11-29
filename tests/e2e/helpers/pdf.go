@@ -68,7 +68,7 @@ type StatementTemplateResult struct {
 // marker. Section markers derive from it as {{.Marker}}-header,
 // {{.Marker}}-summary, {{.Marker}}-chart, {{.Marker}}-movements and
 // {{.Marker}}-notes, so suites can assert section presence and order.
-func RenderStatementTemplate(t *testing.T, args StatementTemplateArgs) StatementTemplateResult {
+func RenderStatementTemplate(t testing.TB, args StatementTemplateArgs) StatementTemplateResult {
 	t.Helper()
 	require.NotEmpty(t, args.Marker, "marker must not be empty")
 
