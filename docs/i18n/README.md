@@ -151,4 +151,13 @@ Para ver el reporte de cobertura en tu navegador:
 make coverage-html
 ```
 
+Las suites de proceso, carga y soak son opt-in porque tardan minutos:
+
+```bash
+make test-process   # test de drenaje con SIGTERM
+make test-bench     # benchmarks de single item y merge
+make test-load      # saturación, cola, timeouts y caída de browser
+make test-soak      # soak de 30 minutos para fugas y reciclaje
+```
+
 Los tests levantan Redis y almacenamiento compatible con S3 en contenedores automáticamente, por lo que se requiere un runtime de contenedores (Docker o Podman). El renderizado real de PDFs también requiere Chromium instalado localmente; configura `CHROMIUM_BINARY_PATH` si el binario no está en `/usr/bin/chromium`. El propio harness configura sus variables de entorno, así que no hace falta un archivo `.env`.
