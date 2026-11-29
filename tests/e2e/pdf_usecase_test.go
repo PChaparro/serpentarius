@@ -110,6 +110,7 @@ func (s *PDFUseCaseSuite) SetupSuite() {
 		CloudStorage:     CloudStorageStub,
 		PathCacheStorage: CacheStorageStub,
 		HashGenerator:    s.hashGen,
+		IDGenerator:      sharedImplementations.GetXIDGenerator(),
 	}
 }
 

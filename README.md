@@ -105,9 +105,24 @@ For any installation method, configure these variables in a `.env` file or in th
 | `AUTH_SECRET`                   | Secret key for user authentication                         | No default value                                                                     |
 | `CHROMIUM_BINARY_PATH`          | Path to the Chromium binary                                | `/usr/bin/chromium`                                                                  |
 | `CHROMIUM_SANDBOX`              | Enable Chromium's namespace sandbox (disable only if the runtime blocks user namespaces) | `true`                                                          |
-| `MAX_CHROMIUM_BROWSERS`         | Maximum number of concurrent Chromium browsers             | `1`                                                                                  |
-| `MAX_CHROMIUM_TABS_PER_BROWSER` | Maximum number of tabs per Chromium browser                | `4`                                                                                  |
+| `MAX_CHROMIUM_BROWSERS`         | Maximum number of concurrent Chromium browsers (`0` derives it from `GOMAXPROCS`) | `0` (auto)                                                            |
+| `MAX_CHROMIUM_TABS_PER_BROWSER` | Maximum number of tabs per Chromium browser (`0` derives it from `GOMAXPROCS`)  | `0` (auto)                                                            |
 | `MAX_CHROMIUM_TAB_IDLE_SECONDS` | Maximum seconds a page can remain idle before being closed | `30`                                                                                 |
+| `MAX_CHROMIUM_BROWSER_IDLE_SECONDS` | Seconds an empty Chromium browser stays warm before closing (one browser is always kept warm) | `300`                                                          |
+| `MAX_PDF_PAGE_RENDERS`          | Maximum renders per page before recycling                  | `100`                                                                                |
+| `MAX_PDF_PAGE_AGE_SECONDS`      | Maximum age in seconds of a page before recycling          | `1800`                                                                               |
+| `MAX_PDF_BROWSER_RENDERS`       | Maximum renders per browser before recycling               | `500`                                                                                |
+| `MAX_PDF_BROWSER_AGE_SECONDS`   | Maximum age in seconds of a browser before recycling       | `7200`                                                                               |
+| `MAX_PDF_JSON_BODY_BYTES`       | Maximum raw JSON body size per request                     | `12582912` (12 MiB)                                                                  |
+| `MAX_PDF_HTML_BYTES`            | Maximum combined `bodyHTML` size per request               | `5242880` (5 MiB)                                                                    |
+| `MAX_PDF_INFLIGHT_REQUESTS`     | Maximum concurrent PDF requests (`0` derives from pool capacity) | `0`                                                                             |
+| `MAX_PDF_POOL_QUEUE_WAITERS`    | Maximum items waiting for a page (`0` derives from pool capacity) | `0`                                                                              |
+| `MAX_PDF_ITEM_CONCURRENCY_PER_REQUEST` | Maximum items rendered in parallel per request (`0` derives from pool capacity) | `0`                                                          |
+| `PDF_ACQUIRE_TIMEOUT_SECONDS`   | Maximum seconds to wait for a page before returning `503`  | `10`                                                                                 |
+| `PDF_ITEM_TIMEOUT_SECONDS`      | Maximum seconds to render one item                         | `90`                                                                                 |
+| `PDF_SINGLE_ITEM_MODE`          | Single-item finalization: `optimize` or `fast`             | `optimize`                                                                           |
+| `PDF_METRICS_INTERVAL_SECONDS`  | Seconds between `pdf_pool_metrics` logs (`0` disables)     | `60`                                                                                 |
+| `PDF_TEMP_DIR`                  | Directory for per-request PDF files (empty uses the OS temp dir) | Empty                                                                          |
 | `ENVIRONMENT`                   | Execution environment (development/production)             | `development`                                                                        |
 
 The values shown in the `Development Value` column are compatible with the `container-compose.local.yaml` file included in the project, which configures Dragonfly (Redis alternative) and MinIO (S3 alternative) for local development. If you use your own servers, adjust these variables accordingly.
@@ -134,6 +149,15 @@ To view the coverage report in your browser:
 
 ```bash
 make coverage-html
+```
+
+The process, load and soak suites are opt-in because they take minutes:
+
+```bash
+make test-process   # SIGTERM drain test
+make test-bench     # single-item and merge benchmarks
+make test-load      # saturation, queue, timeout and browser-crash scenarios
+make test-soak      # 30-minute leak and recycling soak
 ```
 
 The tests provision Redis and S3-compatible storage in containers automatically, so a container runtime (Docker or Podman) is required. Real PDF rendering also needs Chromium installed locally; set `CHROMIUM_BINARY_PATH` if the binary is not at `/usr/bin/chromium`. The harness configures its own environment variables, so no `.env` file is needed.

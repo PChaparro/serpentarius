@@ -21,6 +21,9 @@ RUN apk --no-cache add \
     ttf-liberation \
     tzdata
 
+## Point the application at Alpine's Chromium binary
+ENV CHROMIUM_BINARY_PATH=/usr/bin/chromium
+
 ## Configure Timezone
 ENV TZ=America/Bogota
 
