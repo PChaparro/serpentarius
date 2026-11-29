@@ -251,6 +251,7 @@ func TestPoolTimeoutDoesNotLeakCapacity(t *testing.T) {
 	_, err := pool.Acquire(context.Background())
 	require.ErrorIs(t, err, ErrAcquireTimeout)
 	require.Equal(t, int64(1), pool.Metrics().AcquireRejected)
+	require.Equal(t, int64(1), pool.Metrics().AcquireTimeouts)
 
 	lease.Release(ReleaseArgs{Healthy: true})
 
@@ -350,42 +351,64 @@ func TestPoolExpiresIdlePageAndBrowser(t *testing.T) {
 	}, 10*time.Second, 50*time.Millisecond)
 }
 
+func TestPoolKeepsMinimumBrowserWarm(t *testing.T) {
+	pool := newTestPool(t, func(config *Config) {
+		config.MinBrowsers = 1
+		config.PageIdleTimeout = 100 * time.Millisecond
+		config.BrowserIdleTimeout = 100 * time.Millisecond
+	})
+
+	lease := acquire(t, pool)
+	lease.Release(ReleaseArgs{Healthy: true})
+
+	require.Eventually(t, func() bool {
+		snapshot := pool.Metrics()
+		return snapshot.Pages == 0 && snapshot.Browsers == 1
+	}, 10*time.Second, 50*time.Millisecond)
+
+	require.Never(t, func() bool {
+		return pool.Metrics().Browsers == 0
+	}, 300*time.Millisecond, 50*time.Millisecond)
+}
+
 func TestNewRejectsInvalidConfig(t *testing.T) {
-	cases := map[string]Config{
-		"negative browsers":            {Browsers: -1, TabsPerBrowser: 1},
-		"negative tabs per browser":    {Browsers: 1, TabsPerBrowser: -1},
-		"negative queue max":           {QueueMax: -1},
-		"negative acquire timeout":     {AcquireTimeout: -time.Second},
-		"negative page idle timeout":   {PageIdleTimeout: -time.Second},
-		"negative browser idle":        {BrowserIdleTimeout: -time.Second},
-		"negative close timeout":       {CloseTimeout: -time.Second},
-		"negative page max renders":    {PageMaxRenders: -1},
-		"negative page max age":        {PageMaxAge: -time.Second},
-		"negative browser max renders": {BrowserMaxRenders: -1},
-		"negative browser max age":     {BrowserMaxAge: -time.Second},
+	valid := Config{
+		Browsers:           1,
+		TabsPerBrowser:     1,
+		QueueMax:           1,
+		AcquireTimeout:     time.Second,
+		PageIdleTimeout:    time.Minute,
+		BrowserIdleTimeout: time.Minute,
+		CloseTimeout:       time.Second,
+		PageMaxRenders:     1,
+		PageMaxAge:         time.Minute,
+		BrowserMaxRenders:  1,
+		BrowserMaxAge:      time.Minute,
 	}
 
-	for name, config := range cases {
+	cases := map[string]func(*Config){
+		"zero browsers":             func(c *Config) { c.Browsers = 0 },
+		"zero tabs per browser":     func(c *Config) { c.TabsPerBrowser = 0 },
+		"negative minimum browsers": func(c *Config) { c.MinBrowsers = -1 },
+		"minimum above browsers":    func(c *Config) { c.MinBrowsers = 2 },
+		"zero queue max":            func(c *Config) { c.QueueMax = 0 },
+		"zero acquire timeout":      func(c *Config) { c.AcquireTimeout = 0 },
+		"zero page idle timeout":    func(c *Config) { c.PageIdleTimeout = 0 },
+		"zero browser idle timeout": func(c *Config) { c.BrowserIdleTimeout = 0 },
+		"zero close timeout":        func(c *Config) { c.CloseTimeout = 0 },
+		"zero page max renders":     func(c *Config) { c.PageMaxRenders = 0 },
+		"zero page max age":         func(c *Config) { c.PageMaxAge = 0 },
+		"zero browser max renders":  func(c *Config) { c.BrowserMaxRenders = 0 },
+		"zero browser max age":      func(c *Config) { c.BrowserMaxAge = 0 },
+	}
+
+	for name, mutate := range cases {
 		t.Run(name, func(t *testing.T) {
+			config := valid
+			mutate(&config)
+
 			_, err := New(config)
 			require.ErrorIs(t, err, ErrInvalidConfig)
 		})
 	}
-}
-
-func TestNewAcceptsAutoSizing(t *testing.T) {
-	pool, err := New(Config{ChromiumBinaryPath: chromiumPath(t)})
-	require.NoError(t, err)
-
-	lease := acquire(t, pool)
-	require.NotNil(t, lease.Page)
-	lease.Release(ReleaseArgs{Healthy: true})
-
-	snapshot := pool.Metrics()
-	require.Equal(t, int64(1), snapshot.Acquires)
-	require.Equal(t, 1, snapshot.PagesIdle)
-
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	require.NoError(t, pool.Shutdown(ctx))
 }

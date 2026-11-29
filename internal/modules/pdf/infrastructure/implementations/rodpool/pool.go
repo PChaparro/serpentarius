@@ -3,11 +3,18 @@ package rodpool
 import (
 	"context"
 	"errors"
-	"runtime"
 	"sync"
 	"time"
 
 	sharedUtilities "github.com/PChaparro/serpentarius/internal/modules/shared/utilities"
+)
+
+const (
+	// maxPageCreateAttempts bounds retries after a browser eviction or a failed
+	// browser/page creation, so a broken runtime cannot loop forever.
+	maxPageCreateAttempts = 2
+	// waitForIdleInterval is the polling period used while shutting down.
+	waitForIdleInterval = 5 * time.Millisecond
 )
 
 // Pool manages Chromium browsers and pages behind a fixed-capacity semaphore.
@@ -30,25 +37,18 @@ type Pool struct {
 
 // New validates the configuration and returns an empty pool.
 func New(config Config) (*Pool, error) {
-	resolved, err := config.resolve()
-	if err != nil {
+	if err := config.validate(); err != nil {
 		return nil, err
 	}
 
-	if resolved.capacity() > 2*runtime.GOMAXPROCS(0) || resolved.capacity() > 8 {
-		sharedUtilities.GetLogger().
-			WithField("capacity", resolved.capacity()).
-			Warn("PDF pool capacity exceeds the CPU-based recommendation; watch memory usage")
-	}
-
 	pool := &Pool{
-		config:   resolved,
-		tokens:   make(chan struct{}, resolved.capacity()),
+		config:   config,
+		tokens:   make(chan struct{}, config.capacity()),
 		closedCh: make(chan struct{}),
 		changed:  make(chan struct{}),
 		browsers: make(map[string]*browserInstance),
 	}
-	for range resolved.capacity() {
+	for range config.capacity() {
 		pool.tokens <- struct{}{}
 	}
 
@@ -56,7 +56,7 @@ func New(config Config) (*Pool, error) {
 }
 
 // Acquire waits for a free page and returns its lease.
-func (p *Pool) Acquire(ctx context.Context) (*Lease, error) {
+func (p *Pool) Acquire(ctx context.Context) (lease *Lease, err error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -64,18 +64,33 @@ func (p *Pool) Acquire(ctx context.Context) (*Lease, error) {
 	acquireCtx, cancel := context.WithTimeout(ctx, p.config.AcquireTimeout)
 	defer cancel()
 
+	started := time.Now()
+	defer func() {
+		if err == nil {
+			p.metrics.observeAcquireWait(time.Since(started).Milliseconds())
+		}
+	}()
+
 	if err := p.acquireToken(acquireCtx); err != nil {
 		p.metrics.acquireRejected.Add(1)
+		if errors.Is(err, ErrAcquireTimeout) {
+			p.metrics.acquireTimeouts.Add(1)
+		}
 		return nil, err
 	}
 
-	lease, err := p.acquirePage(acquireCtx)
+	lease, err = p.acquirePage(acquireCtx)
 	if err != nil {
 		p.putToken()
+		p.metrics.acquireRejected.Add(1)
+		if errors.Is(err, ErrAcquireTimeout) {
+			p.metrics.acquireTimeouts.Add(1)
+		}
 		return nil, err
 	}
 
 	p.metrics.acquires.Add(1)
+	p.metrics.intervalAcquires.Add(1)
 	return lease, nil
 }
 
@@ -135,6 +150,9 @@ func (p *Pool) Metrics() Snapshot {
 	p.mu.Unlock()
 
 	snapshot.Acquires = p.metrics.acquires.Load()
+	snapshot.AcquireTimeouts = p.metrics.acquireTimeouts.Load()
+	snapshot.AcquireWaitTotalMS = p.metrics.acquireWaitMS.Load()
+	snapshot.AcquireWaitMaxMS = p.metrics.acquireWaitMax.Load()
 	snapshot.ReleasesIdle = p.metrics.releasesIdle.Load()
 	snapshot.ReleasesDropped = p.metrics.releasesDropped.Load()
 	snapshot.AcquireRejected = p.metrics.acquireRejected.Load()
@@ -263,7 +281,7 @@ func (p *Pool) acquirePage(ctx context.Context) (*Lease, error) {
 				p.abortReservation(reservation)
 				lastErr = err
 				attempts++
-				if attempts >= 2 {
+				if attempts >= maxPageCreateAttempts {
 					return nil, lastErr
 				}
 				continue
@@ -286,7 +304,7 @@ func (p *Pool) acquirePage(ctx context.Context) (*Lease, error) {
 			}
 			lastErr = err
 			attempts++
-			if attempts >= 2 {
+			if attempts >= maxPageCreateAttempts {
 				return nil, lastErr
 			}
 			continue
@@ -309,7 +327,7 @@ func (p *Pool) acquirePage(ctx context.Context) (*Lease, error) {
 			}
 			lastErr = err
 			attempts++
-			if attempts >= 2 {
+			if attempts >= maxPageCreateAttempts {
 				return nil, lastErr
 			}
 			continue
@@ -607,6 +625,12 @@ func (p *Pool) expireIdleBrowser(args browserIdleExpiryArgs) {
 		return
 	}
 
+	if len(p.browsers) <= p.config.MinBrowsers {
+		browser.idleTimer = nil
+		p.mu.Unlock()
+		return
+	}
+
 	delete(p.browsers, browser.id)
 	p.browserCount--
 	browser.removed = true
@@ -737,7 +761,7 @@ type closeBrowserArgs struct {
 // waitForIdle polls the token count because a returned token is the only signal
 // that a lease is fully released; the channel has no completion event.
 func (p *Pool) waitForIdle(ctx context.Context) error {
-	ticker := time.NewTicker(5 * time.Millisecond)
+	ticker := time.NewTicker(waitForIdleInterval)
 	defer ticker.Stop()
 
 	for {

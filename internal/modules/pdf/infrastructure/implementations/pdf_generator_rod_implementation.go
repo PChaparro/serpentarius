@@ -14,14 +14,26 @@ import (
 	sharedUtilities "github.com/PChaparro/serpentarius/internal/modules/shared/utilities"
 )
 
+// minWarmBrowsers keeps one empty browser ready to avoid cold-start latency.
+const minWarmBrowsers = 1
+
+// poolCloseTimeout bounds how long a browser or page close may hang before the
+// launcher is killed.
+const poolCloseTimeout = 5 * time.Second
+
 // PDFGeneratorRod renders request items with the rod page pool and finalizes
 // them with pdfcpu.
 type PDFGeneratorRod struct {
-	pool     *rodpool.Pool
-	renderer *pdfRenderer
-	merger   *pdfMerger
-	tempDir  string
-	mode     sharedInfrastructure.PDFSingleItemMode
+	pool            *rodpool.Pool
+	renderer        *pdfRenderer
+	merger          *pdfMerger
+	metrics         *pdfMetrics
+	tempDir         string
+	mode            sharedInfrastructure.PDFSingleItemMode
+	metricsInterval time.Duration
+	metricsStop     chan struct{}
+	metricsDone     chan struct{}
+	metricsStopOnce sync.Once
 }
 
 var (
@@ -32,16 +44,19 @@ var (
 // NewPDFGeneratorRod builds a PDF generator with its own page pool.
 func NewPDFGeneratorRod() (*PDFGeneratorRod, error) {
 	env := sharedInfrastructure.GetEnvironment()
+	sizing := env.PDFPoolSizing()
 
 	pool, err := rodpool.New(rodpool.Config{
 		ChromiumBinaryPath: env.ChromiumBinaryPath,
 		Sandbox:            env.ChromiumSandbox,
-		Browsers:           env.MaxChromiumBrowsers,
-		TabsPerBrowser:     env.MaxChromiumTabsPerBrowser,
+		Browsers:           sizing.Browsers,
+		TabsPerBrowser:     sizing.TabsPerBrowser,
+		MinBrowsers:        minWarmBrowsers,
 		QueueMax:           env.EffectivePDFPoolQueueWaiters(),
 		AcquireTimeout:     time.Duration(env.PDFAcquireTimeoutSeconds) * time.Second,
 		PageIdleTimeout:    time.Duration(env.MaxChromiumTabIdleSeconds) * time.Second,
 		BrowserIdleTimeout: time.Duration(env.MaxChromiumBrowserIdleSeconds) * time.Second,
+		CloseTimeout:       poolCloseTimeout,
 		PageMaxRenders:     env.MaxPDFPageRenders,
 		PageMaxAge:         time.Duration(env.MaxPDFPageAgeSeconds) * time.Second,
 		BrowserMaxRenders:  env.MaxPDFBrowserRenders,
@@ -51,17 +66,24 @@ func NewPDFGeneratorRod() (*PDFGeneratorRod, error) {
 		return nil, fmt.Errorf("error creating PDF pool: %w", err)
 	}
 
-	return &PDFGeneratorRod{
+	metrics := &pdfMetrics{}
+	generator := &PDFGeneratorRod{
 		pool: pool,
 		renderer: &pdfRenderer{
 			pool:        pool,
+			metrics:     metrics,
 			concurrency: env.EffectivePDFItemConcurrencyPerRequest(),
 			itemTimeout: time.Duration(env.PDFItemTimeoutSeconds) * time.Second,
 		},
-		merger:  &pdfMerger{},
-		tempDir: env.PDFTempDir,
-		mode:    env.PDFSingleItemMode,
-	}, nil
+		merger:          &pdfMerger{},
+		metrics:         metrics,
+		tempDir:         env.PDFTempDir,
+		mode:            env.PDFSingleItemMode,
+		metricsInterval: time.Duration(env.PDFMetricsIntervalSeconds) * time.Second,
+	}
+	generator.startMetrics()
+
+	return generator, nil
 }
 
 // GetPDFGeneratorRod returns the shared PDF generator, creating it on first use.
@@ -86,28 +108,52 @@ func SetPDFGeneratorForTesting(generator definitions.PDFGenerator) {
 }
 
 // GeneratePDF renders every item, finalizes the document and returns its stream.
-func (g *PDFGeneratorRod) GeneratePDF(args definitions.GeneratePDFArgs) (definitions.GeneratePDFResult, error) {
+func (g *PDFGeneratorRod) GeneratePDF(args definitions.GeneratePDFArgs) (result definitions.GeneratePDFResult, err error) {
 	startedAt := time.Now()
+
+	defer func() {
+		if err == nil {
+			return
+		}
+
+		sharedUtilities.GetLogger().
+			WithField("request_id", args.RequestID).
+			WithField("items", len(args.Request.Items)).
+			WithField("duration_ms", time.Since(startedAt).Milliseconds()).
+			WithError(err).
+			Error("pdf_render_failed")
+	}()
+
+	sharedUtilities.GetLogger().
+		WithField("request_id", args.RequestID).
+		WithField("items", len(args.Request.Items)).
+		WithField("mode", string(g.mode)).
+		Info("pdf_render_started")
 
 	requestDir, err := os.MkdirTemp(g.tempDir, "pdf_request_")
 	if err != nil {
 		return definitions.GeneratePDFResult{}, fmt.Errorf("error creating request temp directory: %w", err)
 	}
 
+	renderStarted := time.Now()
 	itemPaths, err := g.renderer.render(renderPDFArgs{
+		RequestID: args.RequestID,
 		Request:   args.Request,
 		Directory: requestDir,
 	})
+	renderMS := time.Since(renderStarted).Milliseconds()
 	if err != nil {
 		_ = os.RemoveAll(requestDir)
 		return definitions.GeneratePDFResult{}, err
 	}
 
+	mergeStarted := time.Now()
 	finalPath, err := g.merger.finalize(finalizePDFArgs{
 		Directory:      requestDir,
 		ItemPaths:      itemPaths,
 		SingleItemMode: g.mode,
 	})
+	mergeMS := time.Since(mergeStarted).Milliseconds()
 	if err != nil {
 		_ = os.RemoveAll(requestDir)
 		return definitions.GeneratePDFResult{}, err
@@ -125,13 +171,17 @@ func (g *PDFGeneratorRod) GeneratePDF(args definitions.GeneratePDFArgs) (definit
 		return definitions.GeneratePDFResult{}, fmt.Errorf("error opening generated PDF: %w", err)
 	}
 
+	g.metrics.addOutputBytes(info.Size())
+
 	sharedUtilities.GetLogger().
 		WithField("request_id", args.RequestID).
 		WithField("items", len(itemPaths)).
 		WithField("mode", string(g.mode)).
+		WithField("render_ms", renderMS).
+		WithField("merge_ms", mergeMS).
 		WithField("pdf_bytes", info.Size()).
 		WithField("duration_ms", time.Since(startedAt).Milliseconds()).
-		Info("PDF request rendered")
+		Info("pdf_render_completed")
 
 	return definitions.GeneratePDFResult{
 		Reader: &cleanupFile{
@@ -142,8 +192,11 @@ func (g *PDFGeneratorRod) GeneratePDF(args definitions.GeneratePDFArgs) (definit
 	}, nil
 }
 
-// Shutdown closes the page pool, waiting for active leases until ctx expires.
+// Shutdown stops the metrics logger and closes the page pool, waiting for
+// active leases until ctx expires.
 func (g *PDFGeneratorRod) Shutdown(ctx context.Context) error {
+	g.stopMetrics()
+
 	return g.pool.Shutdown(ctx)
 }
 

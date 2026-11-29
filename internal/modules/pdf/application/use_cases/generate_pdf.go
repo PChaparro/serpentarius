@@ -3,6 +3,7 @@ package use_cases
 import (
 	"encoding/json"
 	"fmt"
+	"time"
 
 	"github.com/PChaparro/serpentarius/internal/modules/pdf/domain/definitions"
 	"github.com/PChaparro/serpentarius/internal/modules/pdf/domain/dto"
@@ -35,8 +36,35 @@ type GeneratePDFUseCase struct {
 // Execute generates a PDF based on the provided request and returns the file reference of the generated PDF.
 func (u *GeneratePDFUseCase) Execute(
 	request *dto.PDFGenerationDTO,
-) (*dto.PDFGenerationResult, error) {
+) (result *dto.PDFGenerationResult, err error) {
+	startedAt := time.Now()
 	requestID := "pdf_" + u.IDGenerator.GenerateID()
+
+	htmlBytes := 0
+	for _, item := range request.Items {
+		htmlBytes += len(item.BodyHTML)
+	}
+
+	logger := sharedUtilities.GetLogger().WithFields(map[string]any{
+		"request_id":      requestID,
+		"output_bucket":   request.Output.Bucket,
+		"output_key":      request.Output.Key,
+		"items":           len(request.Items),
+		"html_bytes":      htmlBytes,
+		"cache_namespace": request.Cache.Namespace,
+	})
+	logger.Info("pdf_request_started")
+
+	defer func() {
+		if err == nil {
+			return
+		}
+
+		logger.
+			WithField("duration_ms", time.Since(startedAt).Milliseconds()).
+			WithError(err).
+			Error("pdf_request_failed")
+	}()
 
 	// Stringify the request to generate the cache key from it
 	stringifiedRequest, err := json.Marshal(request)
@@ -77,11 +105,10 @@ func (u *GeneratePDFUseCase) Execute(
 
 		// A real hit requires the stored render hash to match the current request hash
 		if stat.Exists && stat.Metadata[renderHashMetadataKey] == hash {
-			sharedUtilities.GetLogger().
-				WithField("request_id", requestID).
-				WithField("bucket", request.Output.Bucket).
-				WithField("key", key).
-				Info("Cache HIT for key (render hash matches stored object)")
+			logger.
+				WithField("cache_hit", true).
+				WithField("duration_ms", time.Since(startedAt).Milliseconds()).
+				Info("pdf_request_cache_hit")
 
 			return &dto.PDFGenerationResult{
 				Bucket: request.Output.Bucket,
@@ -136,6 +163,12 @@ func (u *GeneratePDFUseCase) Execute(
 	if err != nil {
 		return nil, fmt.Errorf("error setting cache for key: %w", err)
 	}
+
+	logger.
+		WithField("cache_hit", false).
+		WithField("pdf_bytes", generated.Size).
+		WithField("duration_ms", time.Since(startedAt).Milliseconds()).
+		Info("pdf_request_completed")
 
 	// Return the file reference of the uploaded PDF
 	return &dto.PDFGenerationResult{

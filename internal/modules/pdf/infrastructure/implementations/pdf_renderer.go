@@ -11,6 +11,7 @@ import (
 
 	"github.com/PChaparro/serpentarius/internal/modules/pdf/domain/dto"
 	"github.com/PChaparro/serpentarius/internal/modules/pdf/infrastructure/implementations/rodpool"
+	sharedUtilities "github.com/PChaparro/serpentarius/internal/modules/shared/utilities"
 	"github.com/go-rod/rod"
 	"github.com/rs/xid"
 )
@@ -36,12 +37,14 @@ const waitForPageAssetsScript = `async () => {
 // pdfRenderer renders request items to PDF files with a fixed number of workers.
 type pdfRenderer struct {
 	pool        *rodpool.Pool
+	metrics     *pdfMetrics
 	concurrency int
 	itemTimeout time.Duration
 }
 
 // renderPDFArgs holds the inputs for rendering every item of one request.
 type renderPDFArgs struct {
+	RequestID string
 	Request   *dto.PDFGenerationDTO
 	Directory string
 }
@@ -82,6 +85,7 @@ func (r *pdfRenderer) render(args renderPDFArgs) ([]string, error) {
 
 				path, err := r.renderItem(renderItemArgs{
 					Context:   ctx,
+					RequestID: args.RequestID,
 					Item:      args.Request.Items[index],
 					ItemIndex: index,
 					Directory: args.Directory,
@@ -117,21 +121,64 @@ producer:
 // renderItemArgs holds the inputs for rendering one item.
 type renderItemArgs struct {
 	Context   context.Context
+	RequestID string
 	Item      dto.PDFItem
 	ItemIndex int
 	Directory string
 }
 
 // renderItem renders one item to a PDF file and returns its path.
-func (r *pdfRenderer) renderItem(args renderItemArgs) (string, error) {
+func (r *pdfRenderer) renderItem(args renderItemArgs) (path string, err error) {
+	started := time.Now()
+
 	itemCtx, cancel := context.WithTimeout(args.Context, r.itemTimeout)
 	defer cancel()
 
+	r.metrics.startRender()
+
+	var (
+		targetID string
+		pdfBytes int64
+		poolWait int64
+		leased   bool
+	)
+
+	defer func() {
+		duration := time.Since(started).Milliseconds()
+
+		if leased && itemCtx.Err() == context.DeadlineExceeded {
+			r.metrics.addRenderTimeout()
+		}
+
+		r.metrics.finishRender(finishRenderArgs{
+			DurationMS: duration,
+			Healthy:    err == nil,
+		})
+
+		if err != nil {
+			return
+		}
+
+		sharedUtilities.GetLogger().WithFields(map[string]any{
+			"request_id":     args.RequestID,
+			"item_index":     args.ItemIndex,
+			"page_target_id": targetID,
+			"pool_wait_ms":   poolWait,
+			"duration_ms":    duration,
+			"pdf_bytes":      pdfBytes,
+		}).Info("pdf_item_rendered")
+	}()
+
+	waitStarted := time.Now()
 	lease, err := r.pool.Acquire(itemCtx)
+	poolWait = time.Since(waitStarted).Milliseconds()
+	r.metrics.observePoolWait(poolWait)
 	if err != nil {
 		return "", fmt.Errorf("error acquiring page for item %d: %w", args.ItemIndex, err)
 	}
 
+	leased = true
+	targetID = string(lease.Page.TargetID)
 	healthy := false
 	reason := "render failed"
 	defer func() {
@@ -166,28 +213,30 @@ func (r *pdfRenderer) renderItem(args renderItemArgs) (string, error) {
 		_ = stream.Close()
 	}()
 
-	path := filepath.Join(args.Directory, fmt.Sprintf("item_%02d_%s.pdf", args.ItemIndex, xid.New().String()))
-	file, err := os.Create(path)
+	itemPath := filepath.Join(args.Directory, fmt.Sprintf("item_%02d_%s.pdf", args.ItemIndex, xid.New().String()))
+	file, err := os.Create(itemPath)
 	if err != nil {
 		reason = "create item file"
 		return "", fmt.Errorf("error creating item %d PDF file: %w", args.ItemIndex, err)
 	}
 
-	if _, err := io.Copy(file, stream); err != nil {
+	written, err := io.Copy(file, stream)
+	if err != nil {
 		_ = file.Close()
-		_ = os.Remove(path)
+		_ = os.Remove(itemPath)
 		reason = "write item file"
 		return "", fmt.Errorf("error writing item %d PDF file: %w", args.ItemIndex, err)
 	}
+	pdfBytes = written
 
 	if err := file.Close(); err != nil {
-		_ = os.Remove(path)
+		_ = os.Remove(itemPath)
 		reason = "close item file"
 		return "", fmt.Errorf("error closing item %d PDF file: %w", args.ItemIndex, err)
 	}
 
 	healthy = true
-	return path, nil
+	return itemPath, nil
 }
 
 // waitForPageAssets waits for fonts and images after the document load event.
