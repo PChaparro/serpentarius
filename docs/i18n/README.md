@@ -105,9 +105,24 @@ Para cualquier método de instalación, configura estas variables en un archivo 
 | `AUTH_SECRET`                   | Clave secreta para la autenticación de usuarios                        | No se establece valor por defecto                                                              |
 | `CHROMIUM_BINARY_PATH`          | Ruta al binario de Chromium                                            | `/usr/bin/chromium`                                                                            |
 | `CHROMIUM_SANDBOX`              | Habilita el sandbox de namespaces de Chromium (desactívalo solo si el runtime bloquea namespaces de usuario) | `true`                                                          |
-| `MAX_CHROMIUM_BROWSERS`         | Número máximo de navegadores Chromium concurrentes                     | `1`                                                                                            |
-| `MAX_CHROMIUM_TABS_PER_BROWSER` | Número máximo de pestañas por navegador Chromium                       | `4`                                                                                            |
+| `MAX_CHROMIUM_BROWSERS`         | Número máximo de navegadores Chromium concurrentes (`0` lo deriva de `GOMAXPROCS`) | `0` (auto)                                                                        |
+| `MAX_CHROMIUM_TABS_PER_BROWSER` | Número máximo de pestañas por navegador Chromium (`0` lo deriva de `GOMAXPROCS`)   | `0` (auto)                                                                        |
 | `MAX_CHROMIUM_TAB_IDLE_SECONDS` | Segundos máximos que una página puede estar inactiva antes de cerrarse | `30`                                                                                           |
+| `MAX_CHROMIUM_BROWSER_IDLE_SECONDS` | Segundos que un navegador vacío permanece tibio antes de cerrarse (siempre se mantiene uno) | `300`                                                    |
+| `MAX_PDF_PAGE_RENDERS`          | Renders máximos por página antes de reciclarla                          | `100`                                                                                          |
+| `MAX_PDF_PAGE_AGE_SECONDS`      | Edad máxima en segundos de una página antes de reciclarla               | `1800`                                                                                         |
+| `MAX_PDF_BROWSER_RENDERS`       | Renders máximos por navegador antes de reciclarlo                       | `500`                                                                                          |
+| `MAX_PDF_BROWSER_AGE_SECONDS`   | Edad máxima en segundos de un navegador antes de reciclarlo             | `7200`                                                                                         |
+| `MAX_PDF_JSON_BODY_BYTES`       | Tamaño máximo del body JSON por request                                 | `12582912` (12 MiB)                                                                            |
+| `MAX_PDF_HTML_BYTES`            | Tamaño máximo de la suma de `bodyHTML` por request                      | `5242880` (5 MiB)                                                                              |
+| `MAX_PDF_INFLIGHT_REQUESTS`     | Requests PDF concurrentes máximos (`0` deriva de la capacidad del pool) | `0`                                                                                            |
+| `MAX_PDF_POOL_QUEUE_WAITERS`    | Ítems máximos esperando una página (`0` deriva de la capacidad del pool) | `0`                                                                                            |
+| `MAX_PDF_ITEM_CONCURRENCY_PER_REQUEST` | Ítems máximos renderizados en paralelo por request (`0` deriva de la capacidad del pool) | `0`                                                       |
+| `PDF_ACQUIRE_TIMEOUT_SECONDS`   | Segundos máximos esperando una página antes de devolver `503`           | `10`                                                                                           |
+| `PDF_ITEM_TIMEOUT_SECONDS`      | Segundos máximos para renderizar un ítem                                | `90`                                                                                           |
+| `PDF_SINGLE_ITEM_MODE`          | Finalización de un solo ítem: `optimize` o `fast`                       | `optimize`                                                                                     |
+| `PDF_METRICS_INTERVAL_SECONDS`  | Segundos entre logs `pdf_pool_metrics` (`0` lo desactiva)               | `60`                                                                                           |
+| `PDF_TEMP_DIR`                  | Directorio para archivos PDF por request (vacío usa el temp del sistema) | Vacío                                                                                         |
 | `ENVIRONMENT`                   | Entorno de ejecución (development/production)                          | `development`                                                                                  |
 
 Los valores mostrados en la columna `Valor para desarrollo` son compatibles con el archivo `container-compose.local.yaml` incluido en el proyecto, que configura Dragonfly (alternativa a Redis) y MinIO (alternativa a S3) para desarrollo local. Si usas tus propios servidores, ajusta estas variables según corresponda.
