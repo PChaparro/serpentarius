@@ -2,6 +2,7 @@ package implementations
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/PChaparro/serpentarius/internal/modules/pdf/domain/dto"
 	"github.com/PChaparro/serpentarius/internal/modules/pdf/infrastructure/implementations/rodpool"
+	sharedErrors "github.com/PChaparro/serpentarius/internal/modules/shared/domain/errors"
 	sharedUtilities "github.com/PChaparro/serpentarius/internal/modules/shared/utilities"
 	"github.com/go-rod/rod"
 	"github.com/rs/xid"
@@ -134,6 +136,19 @@ func (r *pdfRenderer) renderItem(args renderItemArgs) (path string, err error) {
 	itemCtx, cancel := context.WithTimeout(args.Context, r.itemTimeout)
 	defer cancel()
 
+	// Runs after the metrics and lease defers so they observe the raw failure.
+	defer func() {
+		if err == nil {
+			return
+		}
+
+		err = asRenderDomainError(renderErrorArgs{
+			Err:       err,
+			Context:   itemCtx,
+			ItemIndex: args.ItemIndex,
+		})
+	}()
+
 	r.metrics.startRender()
 
 	var (
@@ -237,6 +252,45 @@ func (r *pdfRenderer) renderItem(args renderItemArgs) (path string, err error) {
 
 	healthy = true
 	return itemPath, nil
+}
+
+// renderErrorArgs holds the inputs for converting a render failure into a domain error.
+type renderErrorArgs struct {
+	Err       error
+	Context   context.Context
+	ItemIndex int
+}
+
+// asRenderDomainError converts render and pool failures into errors the HTTP layer maps.
+func asRenderDomainError(args renderErrorArgs) error {
+	var domainErr sharedErrors.DomainError
+	if errors.As(args.Err, &domainErr) {
+		return args.Err
+	}
+
+	code := sharedErrors.PDFRenderFailedErrorCode
+	message := "The PDF could not be rendered"
+
+	switch {
+	case errors.Is(args.Err, rodpool.ErrQueueFull):
+		code = sharedErrors.PDFPoolQueueFullErrorCode
+		message = "The PDF render queue is full"
+	case errors.Is(args.Err, rodpool.ErrAcquireTimeout):
+		code = sharedErrors.PDFPoolAcquireTimeoutErrorCode
+		message = "No PDF renderer became available in time"
+	case args.Context != nil && args.Context.Err() == context.DeadlineExceeded:
+		code = sharedErrors.PDFRenderTimeoutErrorCode
+		message = "The PDF render exceeded its time limit"
+	case errors.Is(args.Err, rodpool.ErrPoolClosed):
+		code = sharedErrors.PDFBrowserUnavailableErrorCode
+		message = "PDF rendering is unavailable"
+	}
+
+	return sharedErrors.NewGenericDomainError(sharedErrors.CreateDomainErrorArguments{
+		Code:     &code,
+		Message:  message,
+		Metadata: map[string]any{"item_index": args.ItemIndex},
+	})
 }
 
 // waitForPageAssets waits for fonts and images after the document load event.

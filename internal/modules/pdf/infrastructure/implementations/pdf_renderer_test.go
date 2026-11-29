@@ -2,6 +2,7 @@ package implementations
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/PChaparro/serpentarius/internal/modules/pdf/domain/dto"
 	"github.com/PChaparro/serpentarius/internal/modules/pdf/infrastructure/implementations/rodpool"
+	sharedErrors "github.com/PChaparro/serpentarius/internal/modules/shared/domain/errors"
 	"github.com/stretchr/testify/require"
 )
 
@@ -61,6 +63,91 @@ func newRendererTestPool(t *testing.T) *rodpool.Pool {
 	})
 
 	return pool
+}
+
+// TestAsRenderDomainErrorMapsFailures verifies every render failure reaches the
+// HTTP layer with an error code the middleware maps to a specific status.
+func TestAsRenderDomainErrorMapsFailures(t *testing.T) {
+	activeContext := context.Background()
+	expiredContext, cancel := context.WithDeadline(activeContext, time.Now().Add(-time.Second))
+	defer cancel()
+
+	existingCode := sharedErrors.PDFBrowserUnavailableErrorCode
+	existingDomainError := sharedErrors.NewGenericDomainError(sharedErrors.CreateDomainErrorArguments{
+		Code:    &existingCode,
+		Message: "already mapped",
+	})
+
+	testCases := []struct {
+		Name string
+		Args renderErrorArgs
+		Code string
+	}{
+		{
+			Name: "queue full",
+			Args: renderErrorArgs{Err: rodpool.ErrQueueFull},
+			Code: sharedErrors.PDFPoolQueueFullErrorCode,
+		},
+		{
+			Name: "acquire timeout wrapped",
+			Args: renderErrorArgs{Err: fmt.Errorf("acquiring page: %w", rodpool.ErrAcquireTimeout)},
+			Code: sharedErrors.PDFPoolAcquireTimeoutErrorCode,
+		},
+		{
+			Name: "render deadline",
+			Args: renderErrorArgs{
+				Err:     errors.New("render aborted"),
+				Context: expiredContext,
+			},
+			Code: sharedErrors.PDFRenderTimeoutErrorCode,
+		},
+		{
+			Name: "pool closed",
+			Args: renderErrorArgs{
+				Err:     rodpool.ErrPoolClosed,
+				Context: activeContext,
+			},
+			Code: sharedErrors.PDFBrowserUnavailableErrorCode,
+		},
+		{
+			Name: "unexpected failure",
+			Args: renderErrorArgs{
+				Err:     errors.New("unexpected"),
+				Context: activeContext,
+			},
+			Code: sharedErrors.PDFRenderFailedErrorCode,
+		},
+		{
+			Name: "domain error passthrough",
+			Args: renderErrorArgs{
+				Err:     existingDomainError,
+				Context: activeContext,
+			},
+			Code: sharedErrors.PDFBrowserUnavailableErrorCode,
+		},
+	}
+
+	for _, testCase := range testCases {
+		t.Run(testCase.Name, func(t *testing.T) {
+			err := asRenderDomainError(testCase.Args)
+			require.Error(t, err)
+
+			var domainErr sharedErrors.DomainError
+			require.True(t, errors.As(err, &domainErr))
+			require.Equal(t, testCase.Code, domainErr.Code())
+		})
+	}
+
+	err := asRenderDomainError(renderErrorArgs{
+		Err:       errors.New("unexpected"),
+		Context:   activeContext,
+		ItemIndex: 3,
+	})
+	require.Error(t, err)
+
+	var domainErr sharedErrors.DomainError
+	require.True(t, errors.As(err, &domainErr))
+	require.Equal(t, 3, domainErr.Metadata()["item_index"])
 }
 
 // TestRenderTimeoutIsCounted verifies item deadlines are counted separately
