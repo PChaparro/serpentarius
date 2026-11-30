@@ -14,9 +14,6 @@ import (
 	sharedUtilities "github.com/PChaparro/serpentarius/internal/modules/shared/utilities"
 )
 
-// minWarmBrowsers keeps one empty browser ready to avoid cold-start latency.
-const minWarmBrowsers = 1
-
 // poolCloseTimeout bounds how long a browser or page close may hang before the
 // launcher is killed.
 const poolCloseTimeout = 5 * time.Second
@@ -45,13 +42,14 @@ var (
 func NewPDFGeneratorRod() (*PDFGeneratorRod, error) {
 	env := sharedInfrastructure.GetEnvironment()
 	sizing := env.PDFPoolSizing()
+	minBrowsers := min(env.MinWarmChromiumBrowsers, sizing.Browsers)
 
 	pool, err := rodpool.New(rodpool.Config{
 		ChromiumBinaryPath: env.ChromiumBinaryPath,
 		Sandbox:            env.ChromiumSandbox,
 		Browsers:           sizing.Browsers,
 		TabsPerBrowser:     sizing.TabsPerBrowser,
-		MinBrowsers:        minWarmBrowsers,
+		MinBrowsers:        minBrowsers,
 		QueueMax:           env.EffectivePDFPoolQueueWaiters(),
 		AcquireTimeout:     time.Duration(env.PDFAcquireTimeoutSeconds) * time.Second,
 		PageIdleTimeout:    time.Duration(env.MaxChromiumTabIdleSeconds) * time.Second,

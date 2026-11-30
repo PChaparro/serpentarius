@@ -2,6 +2,12 @@
 All notable changes to this project will be documented in this file. See [conventional commits](https://www.conventionalcommits.org/) for commit guidelines.
 
 - - -
+## [v1.4.1](https://github.com/PChaparro/serpentarius/compare/49d1deab5916c16fc32e061dbdfcc1f8d4bdf14a..v1.4.1) - 2026-11-30
+#### Bug Fixes
+- (**pdf**) disable Chromium background egress and make warm browsers configurable (#29) - ([49d1dea](https://github.com/PChaparro/serpentarius/commit/49d1deab5916c16fc32e061dbdfcc1f8d4bdf14a)) - Pedro Chaparro
+
+- - -
+
 ## [v1.4.0](https://github.com/PChaparro/serpentarius/compare/d06775442a345f32bc0dd1f9ce5e87071ba01bd0..v1.4.0) - 2026-11-29
 #### Features
 - (**pdf**) rebuild the Chromium page pool with leases and request limits (#27) - ([d067754](https://github.com/PChaparro/serpentarius/commit/d06775442a345f32bc0dd1f9ce5e87071ba01bd0)) - Pedro Chaparro
