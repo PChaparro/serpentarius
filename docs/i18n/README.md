@@ -108,7 +108,8 @@ Para cualquier método de instalación, configura estas variables en un archivo 
 | `MAX_CHROMIUM_BROWSERS`         | Número máximo de navegadores Chromium concurrentes (`0` lo deriva de `GOMAXPROCS`) | `0` (auto)                                                                        |
 | `MAX_CHROMIUM_TABS_PER_BROWSER` | Número máximo de pestañas por navegador Chromium (`0` lo deriva de `GOMAXPROCS`)   | `0` (auto)                                                                        |
 | `MAX_CHROMIUM_TAB_IDLE_SECONDS` | Segundos máximos que una página puede estar inactiva antes de cerrarse | `30`                                                                                           |
-| `MAX_CHROMIUM_BROWSER_IDLE_SECONDS` | Segundos que un navegador vacío permanece tibio antes de cerrarse (siempre se mantiene uno) | `300`                                                    |
+| `MAX_CHROMIUM_BROWSER_IDLE_SECONDS` | Segundos que un navegador vacío permanece tibio antes de cerrarse | `300`                                                    |
+| `MIN_WARM_CHROMIUM_BROWSERS`    | Navegadores vacíos que se mantienen tibios; `0` cierra todos los navegadores inactivos (configúralo en `0` en plataformas serverless que duermen por inactividad de salida) | `1`                                                            |
 | `MAX_PDF_PAGE_RENDERS`          | Renders máximos por página antes de reciclarla                          | `100`                                                                                          |
 | `MAX_PDF_PAGE_AGE_SECONDS`      | Edad máxima en segundos de una página antes de reciclarla               | `1800`                                                                                         |
 | `MAX_PDF_BROWSER_RENDERS`       | Renders máximos por navegador antes de reciclarlo                       | `500`                                                                                          |

@@ -80,6 +80,7 @@ type EnvironmentSpec struct {
 	MaxChromiumTabsPerBrowser     int `split_words:"true" default:"0"`   // Max tabs per browser; 0 derives from GOMAXPROCS
 	MaxChromiumTabIdleSeconds     int `split_words:"true" default:"30"`  // Max seconds a tab can be idle
 	MaxChromiumBrowserIdleSeconds int `split_words:"true" default:"300"` // Max seconds a browser can stay warm without pages
+	MinWarmChromiumBrowsers       int `split_words:"true" default:"1"`   // Empty browsers kept warm while idle; 0 closes every idle browser
 
 	// PDF request limits
 	MaxPDFHTMLBytes        int64 `split_words:"true" envconfig:"MAX_PDF_HTML_BYTES" default:"5242880"`       // Max combined BodyHTML bytes per request (5 MiB)
@@ -305,6 +306,10 @@ func validateEnvironment(env *EnvironmentSpec) error {
 
 	if env.MaxChromiumBrowserIdleSeconds < 1 {
 		return fmt.Errorf("MAX_CHROMIUM_BROWSER_IDLE_SECONDS must be one or greater")
+	}
+
+	if env.MinWarmChromiumBrowsers < 0 {
+		return fmt.Errorf("MIN_WARM_CHROMIUM_BROWSERS must be zero or greater")
 	}
 
 	if env.MaxPDFHTMLBytes < 1 {
