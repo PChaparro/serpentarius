@@ -108,7 +108,8 @@ For any installation method, configure these variables in a `.env` file or in th
 | `MAX_CHROMIUM_BROWSERS`         | Maximum number of concurrent Chromium browsers (`0` derives it from `GOMAXPROCS`) | `0` (auto)                                                            |
 | `MAX_CHROMIUM_TABS_PER_BROWSER` | Maximum number of tabs per Chromium browser (`0` derives it from `GOMAXPROCS`)  | `0` (auto)                                                            |
 | `MAX_CHROMIUM_TAB_IDLE_SECONDS` | Maximum seconds a page can remain idle before being closed | `30`                                                                                 |
-| `MAX_CHROMIUM_BROWSER_IDLE_SECONDS` | Seconds an empty Chromium browser stays warm before closing (one browser is always kept warm) | `300`                                                          |
+| `MAX_CHROMIUM_BROWSER_IDLE_SECONDS` | Seconds an empty Chromium browser stays warm before closing | `300`                                                          |
+| `MIN_WARM_CHROMIUM_BROWSERS`    | Empty browsers kept warm while idle; `0` closes every idle browser (set `0` on serverless platforms that sleep on outbound inactivity) | `1`                                                            |
 | `MAX_PDF_PAGE_RENDERS`          | Maximum renders per page before recycling                  | `100`                                                                                |
 | `MAX_PDF_PAGE_AGE_SECONDS`      | Maximum age in seconds of a page before recycling          | `1800`                                                                               |
 | `MAX_PDF_BROWSER_RENDERS`       | Maximum renders per browser before recycling               | `500`                                                                                |
