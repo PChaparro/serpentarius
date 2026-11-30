@@ -25,18 +25,62 @@ type browserInstance struct {
 	closeOnce      sync.Once
 }
 
-// newBrowser launches Chromium and connects rod to its control endpoint.
-func newBrowser(config Config) (*browserInstance, error) {
+// chromiumDisableFeatures lists Chromium features that keep contacting vendor
+// services in the background. Chromium only honors the last --disable-features
+// switch, so this list must also repeat rod's defaults.
+var chromiumDisableFeatures = []string{
+	"site-per-process",
+	"TranslateUI",
+	"Translate",
+	"MediaRouter",
+	"OptimizationHints",
+	"OptimizationTargetPrediction",
+	"NetworkTimeServiceQuerying",
+	"NetworkQualityEstimator",
+	"AimEnabled",
+	"PreconnectToSearch",
+	"AutofillServerCommunication",
+}
+
+// chromiumEnableFeatures keeps rod's default network service features.
+var chromiumEnableFeatures = []string{
+	"NetworkService",
+	"NetworkServiceInProcess",
+}
+
+// newLauncher builds the Chromium launcher. Besides the rendering flags, it
+// disables the background services that keep an idle browser sending vendor
+// requests: serverless platforms such as Railway only sleep a service after
+// ten minutes without outbound packets, so those requests keep the whole
+// service awake.
+func newLauncher(config Config) *launcher.Launcher {
 	browserLauncher := launcher.New().
 		Headless(true).
 		Leakless(true).
 		NoSandbox(!config.Sandbox).
 		Set("disable-gpu", "1").
 		Set("disable-dev-shm-usage", "1").
-		Set("disable-extensions", "1")
+		Set("disable-extensions", "1").
+		Set("disable-background-networking").
+		Set("disable-component-update").
+		Set("disable-domain-reliability").
+		Set("disable-search-engine-choice-screen").
+		Set("disable-features", chromiumDisableFeatures...).
+		Set("enable-features", chromiumEnableFeatures...).
+		Set("gcm-checkin-url", "about:blank").
+		Set("no-default-browser-check").
+		Set("no-pings")
+
 	if config.ChromiumBinaryPath != "" {
 		browserLauncher = browserLauncher.Bin(config.ChromiumBinaryPath)
 	}
+
+	return browserLauncher
+}
+
+// newBrowser launches Chromium and connects rod to its control endpoint.
+func newBrowser(config Config) (*browserInstance, error) {
+	browserLauncher := newLauncher(config)
 
 	controlURL, err := browserLauncher.Launch()
 	if err != nil {
